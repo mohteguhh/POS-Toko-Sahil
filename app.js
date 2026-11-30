@@ -4629,6 +4629,49 @@ function focusSearchInput(forceFocus = false) {
   setTimeout(doFocus, 100);
 }
 
+// Refresh instan halaman POS Kasir tanpa reload & tanpa jeda, memastikan kursor selalu standby di kolom pencarian
+function resetPosPage(forceFocus = true) {
+  // 1. Bersihkan nilai pencarian produk
+  const sInput = document.getElementById('search-input');
+  if (sInput) {
+    sInput.value = '';
+  }
+
+  // 2. Tutup dropdown hasil pencarian mengambang jika ada
+  if (typeof closeFloatingResults === 'function') {
+    closeFloatingResults();
+  }
+
+  // 3. Reset pilihan index item di keranjang
+  selectedCartIndex = -1;
+
+  // 4. Tutup panel checkout mobile jika sedang terbuka
+  if (typeof closeMobileCheckout === 'function') {
+    closeMobileCheckout();
+  }
+
+  // 5. Render ulang keranjang belanja
+  if (typeof renderCart === 'function') {
+    renderCart();
+  }
+
+  // 6. Sinkronkan antrean keranjang tertahan (held carts) jika ada
+  if (typeof updateHeldCartsUI === 'function') {
+    updateHeldCartsUI();
+  }
+
+  // 7. Jika menggunakan tampilan katalog grid, perbarui tampilan katalog
+  if (typeof applyPosGridConfig === 'function') {
+    applyPosGridConfig();
+  }
+
+  // 8. Langsung fokuskan kursor ke kolom input pencarian instan tanpa delay
+  if (sInput) {
+    sInput.focus();
+  }
+  focusSearchInput(forceFocus);
+}
+
 // --- MOBILE CHECKOUT PANEL ---
 function toggleMobileCheckout() {
   const panel = document.getElementById('pos-right-section');
@@ -9837,6 +9880,13 @@ async function processCheckout() {
   // Reset input diskon
   document.getElementById('discount-input').value = 0;
 
+  // Refresh tampilan kasir POS seketika tanpa delay dan posisikan kursor di kolom pencarian
+  if (typeof resetPosPage === 'function') {
+    resetPosPage(true);
+  } else {
+    focusSearchInput(true);
+  }
+
   // 4. Tampilkan struk — diprioritaskan tampil dulu sebelum pekerjaan berat lainnya
   showReceipt(transaction, lastCart);
 
@@ -10556,7 +10606,11 @@ function closeReceiptModal() {
     recModal.style.display = 'none';
   }
   if (typeof activeTab !== 'undefined' && activeTab === 'pos') {
-    focusSearchInput(true);
+    if (typeof resetPosPage === 'function') {
+      resetPosPage(true);
+    } else {
+      focusSearchInput(true);
+    }
   }
 }
 
