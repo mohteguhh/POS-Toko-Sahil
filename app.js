@@ -7613,10 +7613,11 @@ function reduceProductFromGrid(productId) {
 let filterProductsDebounceTimer = null;
 
 function filterProducts() {
-  if (filterProductsDebounceTimer) clearTimeout(filterProductsDebounceTimer);
-  filterProductsDebounceTimer = setTimeout(() => {
-    executeFilterProducts();
-  }, 120);
+  if (filterProductsDebounceTimer) {
+    clearTimeout(filterProductsDebounceTimer);
+    filterProductsDebounceTimer = null;
+  }
+  executeFilterProducts();
 }
 
 function executeFilterProducts() {
