@@ -7809,7 +7809,7 @@ function closeFloatingResults() {
   selectedFloatIndex = -1;
 }
 
-function handleSearchInputKeydowns(e) {
+async function handleSearchInputKeydowns(e) {
   if (e.key === 'Enter') {
     e.preventDefault();
     if (filterProductsDebounceTimer) {
@@ -7817,7 +7817,8 @@ function handleSearchInputKeydowns(e) {
       filterProductsDebounceTimer = null;
     }
     const searchInput = document.getElementById('search-input');
-    const searchVal = searchInput.value.toLowerCase().trim();
+    const rawSearchVal = searchInput.value.trim();
+    const searchVal = rawSearchVal.toLowerCase();
     if (!searchVal) return;
     
     // Cek Bundle exact match barcode atau nama paket
@@ -7887,6 +7888,28 @@ function handleSearchInputKeydowns(e) {
       } else {
         alert("Stok barang habis!");
       }
+      return;
+    }
+
+    // 3. Barcode / produk tidak ditemukan di daftar produk -> tampilkan warning & opsi input produk baru
+    if (typeof showToast === 'function') {
+      showToast(`Barcode "${rawSearchVal}" tidak terdaftar di daftar produk!`, 'warning');
+    }
+    const wantAdd = typeof showAppConfirm === 'function'
+      ? await showAppConfirm(`⚠️ Barcode "${rawSearchVal}" tidak ditemukan di daftar produk!\n\nApakah Anda ingin menambahkan produk baru dengan barcode ini?`)
+      : confirm(`⚠️ Barcode "${rawSearchVal}" tidak ditemukan di daftar produk!\n\nApakah Anda ingin menambahkan produk baru dengan barcode ini?`);
+
+    searchInput.value = '';
+    closeFloatingResults();
+
+    if (wantAdd && typeof openProductModal === 'function') {
+      openProductModal();
+      const prodBarcodeEl = document.getElementById('prod-barcode');
+      const prodNameEl = document.getElementById('prod-name');
+      if (prodBarcodeEl) prodBarcodeEl.value = rawSearchVal;
+      if (prodNameEl) setTimeout(() => prodNameEl.focus(), 50);
+    } else {
+      focusSearchInput(true);
     }
     return;
   }
@@ -12579,10 +12602,91 @@ function openProductModal() {
   resetProductForm();
   populateCategorySelect();
   populateRackSelect();
+  const catEl = document.getElementById('prod-category');
+  const rackEl = document.getElementById('prod-rack');
+  if (catEl) catEl.dataset.userModified = '';
+  if (rackEl) rackEl.dataset.userModified = '';
   const modal = document.getElementById('product-edit-modal');
   if (modal) {
     modal.style.display = 'flex';
     modal.classList.add('active');
+  }
+}
+
+function autoFillCategoryAndRackFromProductName() {
+  const editIdx = document.getElementById('edit-index')?.value;
+  if (editIdx !== '' && editIdx !== undefined && editIdx !== '-1') return;
+
+  const nameEl = document.getElementById('prod-name');
+  const catEl = document.getElementById('prod-category');
+  const rackEl = document.getElementById('prod-rack');
+  if (!nameEl || !catEl || !rackEl) return;
+
+  const rawName = nameEl.value.trim().toLowerCase();
+  if (rawName.length < 2) return;
+
+  const words = rawName.split(/\s+/).filter(w => w.length >= 2);
+  if (words.length === 0) return;
+
+  let bestMatch = null;
+  let bestScore = 0;
+
+  if (Array.isArray(products)) {
+    for (const p of products) {
+      if (!p || !p.nama) continue;
+      const pName = p.nama.toLowerCase();
+      let score = 0;
+      words.forEach((w, idx) => {
+        if (pName.includes(w)) {
+          score += idx === 0 ? 3 : 1;
+        }
+      });
+      if (pName.startsWith(words[0])) score += 2;
+      if (score > bestScore) {
+        bestScore = score;
+        bestMatch = p;
+      }
+    }
+  }
+
+  const selectOptionIfExists = (selectEl, targetValue) => {
+    if (!targetValue) return false;
+    const targetLower = String(targetValue).trim().toLowerCase();
+    for (const opt of selectEl.options) {
+      if (opt.value && opt.value.trim().toLowerCase() === targetLower) {
+        selectEl.value = opt.value;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (!catEl.dataset.userModified) {
+    let matchedCat = bestMatch && bestMatch.kategori ? selectOptionIfExists(catEl, bestMatch.kategori) : false;
+    if (!matchedCat) {
+      for (const opt of catEl.options) {
+        if (!opt.value) continue;
+        const optLower = opt.value.toLowerCase();
+        if (words.some(w => optLower.includes(w) || w.includes(optLower))) {
+          catEl.value = opt.value;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!rackEl.dataset.userModified) {
+    let matchedRack = bestMatch && bestMatch.rak ? selectOptionIfExists(rackEl, bestMatch.rak) : false;
+    if (!matchedRack) {
+      for (const opt of rackEl.options) {
+        if (!opt.value) continue;
+        const optLower = opt.value.toLowerCase();
+        if (words.some(w => optLower.includes(w) || w.includes(optLower))) {
+          rackEl.value = opt.value;
+          break;
+        }
+      }
+    }
   }
 }
 

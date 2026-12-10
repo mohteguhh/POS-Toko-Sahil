@@ -1314,28 +1314,12 @@
                   </div>
                 </div>
 
-                <div class="form-grid-2">
-                  <div class="form-group">
-                    <label for="kulak-unit-type" style="font-weight: 600;">Opsi Input Barang</label>
-                    <select id="kulak-unit-type" onchange="onKulakUnitTypeChanged()" style="width: 100%; padding: 0.55rem 0.75rem; border: 1.5px solid var(--border-color); border-radius: 8px; background: var(--bg-surface); color: var(--text-main); font-weight: 600;">
-                      <option value="pcs" data-ratio="1">Satuan (Pcs/Ecer)</option>
-                      <option value="split_total" data-ratio="1">Borongan / Total Nota (Dibagi Jumlah Pcs)</option>
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label style="font-weight: 600; display: block; margin-bottom: 0.35rem;">PPN Pembelian</label>
-                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; background: var(--bg-surface); padding: 0.35rem 0.75rem; border-radius: 8px; border: 1.5px solid var(--border-color); height: 42px; box-sizing: border-box;">
-                      <div style="display: flex; align-items: center; gap: 0.35rem;">
-                        <span style="font-weight: 800; font-size: 0.85rem; color: var(--text-main);">PPN</span>
-                        <input type="number" id="kulak-ppn-percent" value="11" min="0" max="100" step="0.5" oninput="calculateKulakModalDpp()" style="width: 50px; padding: 0.2rem 0.35rem; border: 1.5px solid var(--border-color); border-radius: 6px; font-weight: 800; font-size: 0.85rem; text-align: center;">
-                        <span style="font-size: 0.85rem; font-weight: 800; color: var(--text-main);">%</span>
-                      </div>
-                      <label style="display: flex; align-items: center; gap: 0.35rem; margin: 0; cursor: pointer;" title="Centang jika belanja mandiri ini dikenakan PPN">
-                        <input type="checkbox" id="kulak-has-ppn" onchange="calculateKulakModalDpp()" style="accent-color: #ea580c; width: 18px; height: 18px; cursor: pointer;">
-                        <span style="font-size: 0.78rem; font-weight: 700; color: #ea580c;">Aktif</span>
-                      </label>
-                    </div>
-                  </div>
+                <div class="form-group">
+                  <label for="kulak-unit-type" style="font-weight: 600;">Opsi Input Barang</label>
+                  <select id="kulak-unit-type" onchange="onKulakUnitTypeChanged()" style="width: 100%; padding: 0.55rem 0.75rem; border: 1.5px solid var(--border-color); border-radius: 8px; background: var(--bg-surface); color: var(--text-main); font-weight: 600;">
+                    <option value="pcs" data-ratio="1">Satuan (Pcs/Ecer)</option>
+                    <option value="split_total" data-ratio="1">Borongan / Total Nota (Dibagi Jumlah Pcs)</option>
+                  </select>
                 </div>
 
                 <div class="form-grid-2">
@@ -1352,10 +1336,24 @@
                     <input type="date" id="kulak-date-expiry">
                   </div>
                 </div>
-                <div class="form-grid-3" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.75rem;">
+                <div class="form-grid-3" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.75rem; align-items: start;">
                   <div class="form-group">
                     <label for="kulak-price-nota" id="kulak-price-nota-label" style="font-weight: 600;">Harga di Nota (Rp)*</label>
                     <input type="number" id="kulak-price-nota" required min="0" placeholder="10000" oninput="calculateKulakModalDpp()" style="font-weight: 700;">
+                  </div>
+                  <div class="form-group">
+                    <label style="font-weight: 600;">PPN Pembelian</label>
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; background: var(--bg-surface); padding: 0.32rem 0.65rem; border-radius: 8px; border: 1.5px solid var(--border-color); box-sizing: border-box;">
+                      <div style="display: flex; align-items: center; gap: 0.25rem;">
+                        <span style="font-weight: 800; font-size: 0.85rem; color: var(--text-main);">PPN</span>
+                        <input type="number" id="kulak-ppn-percent" value="11" min="0" max="100" step="0.5" oninput="calculateKulakModalDpp()" style="width: 48px; padding: 0.2rem 0.3rem; border: 1.5px solid var(--border-color); border-radius: 6px; font-weight: 800; font-size: 0.85rem; text-align: center;">
+                        <span style="font-size: 0.85rem; font-weight: 800; color: var(--text-main);">%</span>
+                      </div>
+                      <label style="display: flex; align-items: center; gap: 0.3rem; margin: 0; cursor: pointer;" title="Centang jika belanja mandiri ini dikenakan PPN">
+                        <input type="checkbox" id="kulak-has-ppn" onchange="calculateKulakModalDpp()" style="accent-color: #ea580c; width: 18px; height: 18px; cursor: pointer;">
+                        <span style="font-size: 0.78rem; font-weight: 700; color: #ea580c;">Aktif</span>
+                      </label>
+                    </div>
                   </div>
                   <div class="form-group">
                     <label for="kulak-price-buy" id="kulak-price-buy-label" style="font-weight: 600;">Harga Beli*</label>
@@ -7536,18 +7534,20 @@
                 <div class="modal-body" style="overflow-y: auto; padding-right: 10px;">
                   <input type="hidden" id="edit-index" value="-1">
                   
-                  <div class="form-group">
-                    <label for="prod-id">ID Produk (contoh: P001)*</label>
-                    <input type="text" id="prod-id" required placeholder="P001">
-                  </div>
-                  <div class="form-group">
-                    <label for="prod-name">Nama Produk*</label>
-                    <input type="text" id="prod-name" required placeholder="Kopi Susu Aren">
+                  <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 0.75rem;">
+                    <div class="form-group">
+                      <label for="prod-id">ID Produk (contoh: P001)*</label>
+                      <input type="text" id="prod-id" required placeholder="P001">
+                    </div>
+                    <div class="form-group">
+                      <label for="prod-name">Nama Produk*</label>
+                      <input type="text" id="prod-name" required placeholder="Kopi Susu Aren" oninput="autoFillCategoryAndRackFromProductName()">
+                    </div>
                   </div>
                   <div class="form-group">
                     <label for="prod-category">Kategori</label>
                     <div style="display: flex; gap: 0.35rem; align-items: center;">
-                      <select id="prod-category" class="form-control" style="flex: 1; padding: 0.6rem 0.75rem; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-main); font-size: 0.95rem;">
+                      <select id="prod-category" class="form-control" onchange="this.dataset.userModified='true'" style="flex: 1; padding: 0.6rem 0.75rem; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-main); font-size: 0.95rem;">
                         <option value="Umum">Umum</option>
                       </select>
                       <button type="button" class="btn btn-secondary" onclick="promptAddNewCategory()" title="Tambah Kategori Baru" style="padding: 0.6rem 0.75rem; font-weight: 700; font-size: 1.1rem; line-height: 1; border-radius: var(--border-radius-sm);">
@@ -7580,7 +7580,7 @@
                     <div class="form-group">
                       <label for="prod-rack">Lokasi Rak</label>
                       <div style="display: flex; gap: 0.35rem; align-items: center;">
-                        <select id="prod-rack" class="form-control" style="flex: 1; padding: 0.6rem 0.5rem; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-main); font-size: 0.95rem;">
+                        <select id="prod-rack" class="form-control" onchange="this.dataset.userModified='true'" style="flex: 1; padding: 0.6rem 0.5rem; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); background: var(--bg-surface); color: var(--text-main); font-size: 0.95rem;">
                           <option value="">-- Tanpa Rak --</option>
                         </select>
                         <button type="button" class="btn btn-secondary" onclick="promptAddNewRack()" title="Tambah Rak Baru" style="padding: 0.6rem 0.75rem; font-weight: 700; font-size: 1.1rem; line-height: 1; border-radius: var(--border-radius-sm);">
@@ -7590,6 +7590,25 @@
                           <i data-lucide="trash-2" style="width: 15px; height: 15px;"></i>
                         </button>
                       </div>
+                    </div>
+                  </div>
+                  <div class="form-group" style="margin-top: 0.5rem;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;">
+                      <label for="prod-image" style="margin: 0; font-weight: 700;">Foto / Gambar Produk (Opsional)</label>
+                      <span style="font-size: 0.73rem; color: var(--text-muted);">Upload File Lokal / URL Web</span>
+                    </div>
+                    <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
+                      <input type="text" id="prod-image" placeholder="URL gambar akan terisi otomatis setelah upload..." oninput="previewProductImage(this.value)" style="flex: 1; min-width: 180px;">
+                      <label class="btn btn-primary btn-sm" style="display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.55rem 0.85rem; font-weight: 700; cursor: pointer; margin: 0; background: var(--color-primary); border-color: var(--color-primary); color: #fff; border-radius: 8px;">
+                        <svg viewBox="0 0 24 24" style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
+                        <span id="btn-prod-upload-label">📁 Upload Foto</span>
+                        <input type="file" accept="image/*" style="display: none;" onchange="handleImageFileUpload(this, 'prod-image', previewProductImage, 'btn-prod-upload-label')">
+                      </label>
+                      <button type="button" class="btn btn-secondary btn-sm" onclick="previewProductImage(document.getElementById('prod-image').value)" style="padding: 0.55rem 0.75rem; font-weight: 600;">Lihat</button>
+                    </div>
+                    <div id="prod-image-preview-container" style="display: none; margin-top: 0.6rem; text-align: center; background: #f8fafc; border: 1px dashed var(--border-color); border-radius: 8px; padding: 0.6rem;">
+                      <img id="prod-image-preview" src="" alt="Pratinjau Produk" onerror="handleImageError(this)" style="max-height: 140px; max-width: 100%; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); object-fit: contain;">
+                      <div id="prod-image-preview-tip" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 0.3rem;"></div>
                     </div>
                   </div>
                   <div class="form-group" style="margin-top: 0.5rem;">
@@ -7682,25 +7701,6 @@
                     <div class="form-group">
                       <label for="prod-promo-quota">Kuota Promo</label>
                       <input type="number" id="prod-promo-quota" min="0" placeholder="Contoh: 5">
-                    </div>
-                  </div>
-                  <div class="form-group" style="margin-top: 0.5rem;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;">
-                      <label for="prod-image" style="margin: 0; font-weight: 700;">Foto / Gambar Produk (Opsional)</label>
-                      <span style="font-size: 0.73rem; color: var(--text-muted);">Upload File Lokal / URL Web</span>
-                    </div>
-                    <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
-                      <input type="text" id="prod-image" placeholder="URL gambar akan terisi otomatis setelah upload..." oninput="previewProductImage(this.value)" style="flex: 1; min-width: 180px;">
-                      <label class="btn btn-primary btn-sm" style="display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.55rem 0.85rem; font-weight: 700; cursor: pointer; margin: 0; background: var(--color-primary); border-color: var(--color-primary); color: #fff; border-radius: 8px;">
-                        <svg viewBox="0 0 24 24" style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-                        <span id="btn-prod-upload-label">📁 Upload Foto</span>
-                        <input type="file" accept="image/*" style="display: none;" onchange="handleImageFileUpload(this, 'prod-image', previewProductImage, 'btn-prod-upload-label')">
-                      </label>
-                      <button type="button" class="btn btn-secondary btn-sm" onclick="previewProductImage(document.getElementById('prod-image').value)" style="padding: 0.55rem 0.75rem; font-weight: 600;">Lihat</button>
-                    </div>
-                    <div id="prod-image-preview-container" style="display: none; margin-top: 0.6rem; text-align: center; background: #f8fafc; border: 1px dashed var(--border-color); border-radius: 8px; padding: 0.6rem;">
-                      <img id="prod-image-preview" src="" alt="Pratinjau Produk" onerror="handleImageError(this)" style="max-height: 140px; max-width: 100%; border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); object-fit: contain;">
-                      <div id="prod-image-preview-tip" style="font-size: 0.72rem; color: var(--text-muted); margin-top: 0.3rem;"></div>
                     </div>
                   </div>
                 </div>
