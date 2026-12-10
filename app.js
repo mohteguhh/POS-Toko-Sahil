@@ -2820,6 +2820,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Jika bukan sedang fokus mengetik di input/select/textarea lain, kembalikan kursor ke search-input kasir
         if (!isTypingField) {
           focusSearchInput(true);
+          setTimeout(() => focusSearchInput(true), 0);
         }
       } else {
         const isInteractive = e.target.closest('input, textarea, select, button, label, a, .modal, .modal-content, [onclick], .product-select-checkbox');
@@ -7894,7 +7895,7 @@ async function handleSearchInputKeydowns(e) {
     // 3. Barcode / produk tidak ditemukan di daftar produk -> tampilkan dialog warning
     searchInput.value = '';
     closeFloatingResults();
-    openBarcodeNotFoundModal(rawSearchVal);
+    showBarcodeNotFoundWarning(rawSearchVal);
     return;
   }
   
@@ -33693,3 +33694,80 @@ window.createProductFromUnregisteredBarcode = createProductFromUnregisteredBarco
 window.unlockLicenseAdminPanel = unlockLicenseAdminPanel;
 window.lockLicenseAdminPanel = lockLicenseAdminPanel;
 window.saveNewLicenseFromSettings = saveNewLicenseFromSettings;
+
+
+function showBarcodeNotFoundWarning(barcode) {
+  let modal = document.getElementById('barcode-not-found-warning-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'barcode-not-found-warning-modal';
+    modal.className = 'modal';
+    modal.style.cssText = 'display: none; position: fixed; inset: 0; z-index: 9999; background: rgba(15, 23, 42, 0.55); align-items: center; justify-content: center; padding: 1rem;';
+    modal.innerHTML = `
+      <div class="modal-content" style="max-width: 420px; width: 100%; background: var(--bg-card, #fff); border-radius: 14px; padding: 1.5rem; box-shadow: 0 20px 40px rgba(0,0,0,0.2); border: 2px solid #f59e0b;">
+        <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem;">
+          <div style="width: 42px; height: 42px; border-radius: 50%; background: #fef3c7; color: #d97706; display: flex; align-items: center; justify-content: center; font-size: 1.4rem; flex-shrink: 0;">⚠️</div>
+          <div>
+            <h3 style="margin: 0; font-size: 1.05rem; color: #b45309;">Peringatan: Produk Tidak Ditemukan</h3>
+            <div style="font-size: 0.8rem; color: var(--text-muted, #64748b);">Barcode belum terdaftar di daftar produk</div>
+          </div>
+        </div>
+        <p id="barcode-warning-message" style="margin: 0.75rem 0 1.25rem; font-size: 0.92rem; color: var(--text-main, #1e293b); line-height: 1.5;"></p>
+        <div style="display: flex; justify-content: flex-end; gap: 0.6rem; flex-wrap: wrap;">
+          <button type="button" id="btn-barcode-warning-close" class="btn btn-secondary">Tutup</button>
+          <button type="button" id="btn-barcode-warning-create" class="btn btn-primary">+ Buat Produk Baru</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+  }
+
+  const msgEl = modal.querySelector('#barcode-warning-message');
+  if (msgEl) {
+    msgEl.innerHTML = `Barcode <strong>${barcode}</strong> tidak ada dalam daftar produk. Anda dapat menutup peringatan ini atau membuat produk baru dengan barcode tersebut.`;
+  }
+
+  const closeBtn = modal.querySelector('#btn-barcode-warning-close');
+  const createBtn = modal.querySelector('#btn-barcode-warning-create');
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (document.activeElement === closeBtn) {
+        createBtn.focus();
+      } else {
+        closeBtn.focus();
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeBtn.click();
+    }
+  };
+
+  const closeModal = () => {
+    document.removeEventListener('keydown', handleKeyDown);
+    modal.classList.remove('active');
+    modal.style.display = 'none';
+  };
+
+  closeBtn.onclick = () => {
+    closeModal();
+    focusSearchInput(true);
+  };
+
+  createBtn.onclick = () => {
+    closeModal();
+    if (typeof openProductModal === 'function') {
+      openProductModal();
+      const prodBarcodeEl = document.getElementById('prod-barcode');
+      const prodNameEl = document.getElementById('prod-name');
+      if (prodBarcodeEl) prodBarcodeEl.value = barcode;
+      if (prodNameEl) setTimeout(() => prodNameEl.focus(), 50);
+    }
+  };
+
+  document.addEventListener('keydown', handleKeyDown);
+  modal.style.display = 'flex';
+  modal.classList.add('active');
+  setTimeout(() => closeBtn.focus(), 30);
+}
