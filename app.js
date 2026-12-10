@@ -2801,6 +2801,11 @@ document.addEventListener('DOMContentLoaded', () => {
   
   // Tutup dropdown melayang saat klik di luar
   document.addEventListener('click', (e) => {
+    if (typeof activeTab !== 'undefined' && activeTab === 'pos' && !e.target.closest('.search-bar')) {
+      window.location.reload();
+      return;
+    }
+
     if (!e.target.closest('.search-bar') && !e.target.closest('#delivery-barcode-input') && !e.target.closest('#delivery-floating-results')) {
       closeFloatingResults();
       closeKulakFloatingResults();
@@ -33418,3 +33423,118 @@ window.updateTextAddressFontPreview = updateTextAddressFontPreview;
 window.updateTextPhoneFontPreview = updateTextPhoneFontPreview;
 window.updateLogoTopMarginPreview = updateLogoTopMarginPreview;
 window.updateFeedBottomMarginPreview = updateFeedBottomMarginPreview;
+
+// ==========================================
+// ADMIN TAMBAH LISENSI DI PENGATURAN
+// ==========================================
+const LICENSE_ADMIN_PASSWORD = '998877';
+const LICENSE_DB_HOST = 'database-aplikasi-toko-sahil-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+function unlockLicenseAdminPanel() {
+  const passInput = document.getElementById('license-admin-password-input');
+  const lockBox = document.getElementById('license-admin-lock-box');
+  const formBox = document.getElementById('license-admin-form-box');
+  if (!passInput || !lockBox || !formBox) return;
+
+  if (passInput.value.trim() !== LICENSE_ADMIN_PASSWORD) {
+    if (typeof showToast === 'function') {
+      showToast('Password admin salah!', 'error');
+    } else {
+      alert('Password admin salah!');
+    }
+    passInput.focus();
+    passInput.select();
+    return;
+  }
+
+  passInput.value = '';
+  lockBox.style.display = 'none';
+  formBox.style.display = 'block';
+
+  const secretInput = document.getElementById('admin-lic-secret');
+  const savedSecret = localStorage.getItem('sahil_admin_fb_secret') || '';
+  if (secretInput && savedSecret && !secretInput.value) {
+    secretInput.value = savedSecret;
+  }
+}
+
+function lockLicenseAdminPanel() {
+  const lockBox = document.getElementById('license-admin-lock-box');
+  const formBox = document.getElementById('license-admin-form-box');
+  const passInput = document.getElementById('license-admin-password-input');
+  if (lockBox) lockBox.style.display = 'flex';
+  if (formBox) formBox.style.display = 'none';
+  if (passInput) passInput.value = '';
+}
+
+async function saveNewLicenseFromSettings() {
+  const codeEl = document.getElementById('admin-lic-code');
+  const storeEl = document.getElementById('admin-lic-store');
+  const priceEl = document.getElementById('admin-lic-price');
+  const monthsEl = document.getElementById('admin-lic-months');
+  const secretEl = document.getElementById('admin-lic-secret');
+
+  const rawKode = (codeEl?.value || '').trim();
+  const kode = rawKode.replace(/\s+/g, '-').toUpperCase();
+  if (!kode) {
+    if (typeof showToast === 'function') showToast('Kode lisensi tidak boleh kosong!', 'error');
+    else alert('Kode lisensi tidak boleh kosong!');
+    if (codeEl) codeEl.focus();
+    return;
+  }
+
+  const secret = (secretEl?.value || localStorage.getItem('sahil_admin_fb_secret') || '').trim();
+  if (!secret) {
+    if (typeof showToast === 'function') showToast('Database Secret Firebase wajib diisi!', 'error');
+    else alert('Database Secret Firebase wajib diisi!');
+    if (secretEl) secretEl.focus();
+    return;
+  }
+
+  localStorage.setItem('sahil_admin_fb_secret', secret);
+
+  const namaToko = (storeEl?.value || '').trim() || kode;
+  const harga = parseInt(priceEl?.value, 10) || 50000;
+  const bulan = Math.max(1, parseInt(monthsEl?.value, 10) || 1);
+
+  const now = new Date();
+  const exp = new Date(now);
+  exp.setMonth(exp.getMonth() + bulan);
+  exp.setUTCHours(23, 59, 59, 0);
+
+  const licenseData = {
+    status: 'active',
+    nama_toko: namaToko,
+    harga_per_bulan: harga,
+    created_at: now.toISOString(),
+    expired_at: exp.toISOString()
+  };
+
+  try {
+    const url = `https://${LICENSE_DB_HOST}/licenses/${encodeURIComponent(kode)}.json?auth=${encodeURIComponent(secret)}`;
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(licenseData)
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`HTTP ${res.status}: ${errText}`);
+    }
+
+    if (codeEl) codeEl.value = '';
+    if (storeEl) storeEl.value = '';
+    const msg = `Lisensi ${kode} (${namaToko}) berhasil disimpan! Berlaku s/d ${exp.toISOString().split('T')[0]}`;
+    if (typeof showToast === 'function') showToast(msg, 'success');
+    else alert(msg);
+  } catch (err) {
+    const errMsg = `Gagal menyimpan lisensi: ${err.message}`;
+    if (typeof showToast === 'function') showToast(errMsg, 'error');
+    else alert(errMsg);
+  }
+}
+
+window.unlockLicenseAdminPanel = unlockLicenseAdminPanel;
+window.lockLicenseAdminPanel = lockLicenseAdminPanel;
+window.saveNewLicenseFromSettings = saveNewLicenseFromSettings;

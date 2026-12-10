@@ -3636,6 +3636,45 @@
             </div>
           </div>
           
+          <div class="card settings-card">
+            <h2>🔑 Tambah Lisensi Toko (Admin)</h2>
+            <p class="settings-desc">Tambahkan lisensi toko baru langsung ke Firebase dari halaman pengaturan. Dilindungi password admin.</p>
+
+            <div id="license-admin-lock-box" style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.75rem;">
+              <input type="password" id="license-admin-password-input" placeholder="Masukkan password admin..." autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();unlockLicenseAdminPanel();}" style="flex: 1; min-width: 200px; padding: 0.55rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-md); background: var(--bg-surface); color: var(--text-main);">
+              <button type="button" class="btn btn-primary" onclick="unlockLicenseAdminPanel()">Buka Akses Admin</button>
+            </div>
+
+            <div id="license-admin-form-box" style="display: none; margin-top: 1rem;">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem;">
+                <div>
+                  <label class="form-label" for="admin-lic-code">Kode Lisensi *</label>
+                  <input type="text" id="admin-lic-code" placeholder="Contoh: TOKO-BERKAH" autocomplete="off" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-md); background: var(--bg-surface); color: var(--text-main); text-transform: uppercase;">
+                </div>
+                <div>
+                  <label class="form-label" for="admin-lic-store">Nama Toko</label>
+                  <input type="text" id="admin-lic-store" placeholder="Kosongkan = sama dengan kode" autocomplete="off" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-md); background: var(--bg-surface); color: var(--text-main);">
+                </div>
+                <div>
+                  <label class="form-label" for="admin-lic-price">Harga per Bulan (Rp)</label>
+                  <input type="number" id="admin-lic-price" value="50000" min="0" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-md); background: var(--bg-surface); color: var(--text-main);">
+                </div>
+                <div>
+                  <label class="form-label" for="admin-lic-months">Masa Aktif (Bulan)</label>
+                  <input type="number" id="admin-lic-months" value="1" min="1" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-md); background: var(--bg-surface); color: var(--text-main);">
+                </div>
+              </div>
+              <div style="margin-top: 0.75rem;">
+                <label class="form-label" for="admin-lic-secret">Database Secret Firebase (Opsional jika sudah tersimpan)</label>
+                <input type="password" id="admin-lic-secret" placeholder="Masukkan Database Secret Firebase..." autocomplete="off" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-md); background: var(--bg-surface); color: var(--text-main);">
+              </div>
+              <div class="settings-actions" style="flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem;">
+                <button type="button" class="btn btn-primary" onclick="saveNewLicenseFromSettings()">Simpan Lisensi ke Firebase</button>
+                <button type="button" class="btn btn-secondary" onclick="lockLicenseAdminPanel()">Kunci Kembali</button>
+              </div>
+            </div>
+          </div>
+
           <div class="card settings-card danger-zone">
             <h2>Pembersihan & Reset</h2>
             <p class="settings-desc">Gunakan fitur di bawah ini untuk mereset riwayat transaksi atau membersihkan cache lokal browser.</p>
