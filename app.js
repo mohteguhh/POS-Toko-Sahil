@@ -2801,11 +2801,6 @@ document.addEventListener('DOMContentLoaded', () => {
   
   // Tutup dropdown melayang saat klik di luar
   document.addEventListener('click', (e) => {
-    if (typeof activeTab !== 'undefined' && activeTab === 'pos' && !e.target.closest('.search-bar')) {
-      window.location.reload();
-      return;
-    }
-
     if (!e.target.closest('.search-bar') && !e.target.closest('#delivery-barcode-input') && !e.target.closest('#delivery-floating-results')) {
       closeFloatingResults();
       closeKulakFloatingResults();
@@ -32501,6 +32496,10 @@ async function checkOnlineUpdate() {
       throw new Error('Tidak dapat menghubungi server pembaruan (Kode: ' + res.status + ')');
     }
     const releaseData = await res.json();
+    const releaseNameEl = document.getElementById('github-latest-release-name');
+    if (releaseNameEl) {
+      releaseNameEl.textContent = releaseData.name || releaseData.tag_name || 'Tidak diketahui';
+    }
     const latestVersion = releaseData.tag_name || '1.0.0';
 
     // Cari file asset berakhiran .patch atau .zip
@@ -32529,11 +32528,38 @@ async function checkOnlineUpdate() {
   }
 }
 
+async function fetchLatestGithubReleaseName() {
+  const releaseNameEl = document.getElementById('github-latest-release-name');
+  if (!releaseNameEl) return;
+
+  try {
+    const res = await fetch('https://api.github.com/repos/mohteguhh/POS-Toko-Sahil/releases/latest', {
+      headers: { 'Accept': 'application/vnd.github.v3+json' }
+    });
+    if (res.status === 404) {
+      releaseNameEl.textContent = 'Belum ada release di GitHub';
+      return;
+    }
+    if (!res.ok) {
+      releaseNameEl.textContent = 'Gagal memuat';
+      return;
+    }
+    const releaseData = await res.json();
+    releaseNameEl.textContent = releaseData.name || releaseData.tag_name || 'Tidak diketahui';
+  } catch (err) {
+    releaseNameEl.textContent = 'Offline / tidak terhubung';
+  }
+}
+
 // Jalankan integrasi desktop saat dokumen selesai dimuat
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initDesktopIntegration);
+  document.addEventListener('DOMContentLoaded', () => {
+    initDesktopIntegration();
+    fetchLatestGithubReleaseName();
+  });
 } else {
   initDesktopIntegration();
+  fetchLatestGithubReleaseName();
 }
 
 
