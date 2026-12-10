@@ -7891,30 +7891,10 @@ async function handleSearchInputKeydowns(e) {
       return;
     }
 
-    // 3. Barcode / produk tidak ditemukan di daftar produk -> tampilkan warning & opsi input produk baru
-    if (typeof showToast === 'function') {
-      showToast(`Barcode "${rawSearchVal}" tidak terdaftar di daftar produk!`, 'warning');
-    }
-    const wantAdd = typeof showAppConfirm === 'function'
-      ? await showAppConfirm(`⚠️ PERINGATAN: Barcode "${rawSearchVal}" tidak ada dalam daftar produk!\n\nPilih "Buat Produk Baru" untuk mendaftarkan produk dengan barcode ini, atau "Tutup" untuk kembali.`, {
-          title: '⚠️ Produk Tidak Ditemukan',
-          confirmText: 'Buat Produk Baru',
-          cancelText: 'Tutup'
-        })
-      : confirm(`⚠️ PERINGATAN: Barcode "${rawSearchVal}" tidak ada dalam daftar produk!\n\nBuat produk baru dengan barcode ini?`);
-
+    // 3. Barcode / produk tidak ditemukan di daftar produk -> tampilkan dialog warning
     searchInput.value = '';
     closeFloatingResults();
-
-    if (wantAdd && typeof openProductModal === 'function') {
-      openProductModal();
-      const prodBarcodeEl = document.getElementById('prod-barcode');
-      const prodNameEl = document.getElementById('prod-name');
-      if (prodBarcodeEl) prodBarcodeEl.value = rawSearchVal;
-      if (prodNameEl) setTimeout(() => prodNameEl.focus(), 50);
-    } else {
-      focusSearchInput(true);
-    }
+    openBarcodeNotFoundModal(rawSearchVal);
     return;
   }
   
@@ -33669,6 +33649,47 @@ async function saveNewLicenseFromSettings() {
   }
 }
 
+function openBarcodeNotFoundModal(barcode) {
+  const modal = document.getElementById('barcode-not-found-modal');
+  const codeEl = document.getElementById('barcode-not-found-code');
+  if (codeEl) codeEl.textContent = barcode || '';
+  if (modal) {
+    modal.dataset.pendingBarcode = barcode || '';
+    modal.style.display = 'flex';
+    modal.classList.add('active');
+  }
+}
+
+function closeBarcodeNotFoundModal() {
+  const modal = document.getElementById('barcode-not-found-modal');
+  if (modal) {
+    modal.classList.remove('active');
+    modal.style.display = 'none';
+    modal.dataset.pendingBarcode = '';
+  }
+  focusSearchInput(true);
+}
+
+function createProductFromUnregisteredBarcode() {
+  const modal = document.getElementById('barcode-not-found-modal');
+  const pendingBarcode = modal ? (modal.dataset.pendingBarcode || '') : '';
+  if (modal) {
+    modal.classList.remove('active');
+    modal.style.display = 'none';
+    modal.dataset.pendingBarcode = '';
+  }
+  if (typeof openProductModal === 'function') {
+    openProductModal();
+    const prodBarcodeEl = document.getElementById('prod-barcode');
+    const prodNameEl = document.getElementById('prod-name');
+    if (prodBarcodeEl) prodBarcodeEl.value = pendingBarcode;
+    if (prodNameEl) setTimeout(() => prodNameEl.focus(), 50);
+  }
+}
+
+window.openBarcodeNotFoundModal = openBarcodeNotFoundModal;
+window.closeBarcodeNotFoundModal = closeBarcodeNotFoundModal;
+window.createProductFromUnregisteredBarcode = createProductFromUnregisteredBarcode;
 window.unlockLicenseAdminPanel = unlockLicenseAdminPanel;
 window.lockLicenseAdminPanel = lockLicenseAdminPanel;
 window.saveNewLicenseFromSettings = saveNewLicenseFromSettings;
