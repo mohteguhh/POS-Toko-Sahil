@@ -33733,6 +33733,7 @@ function showBarcodeNotFoundWarning(barcode) {
   const handleKeyDown = (e) => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
+      e.stopPropagation();
       if (document.activeElement === closeBtn) {
         createBtn.focus();
       } else {
@@ -33740,12 +33741,13 @@ function showBarcodeNotFoundWarning(barcode) {
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       closeBtn.click();
     }
   };
 
   const closeModal = () => {
-    document.removeEventListener('keydown', handleKeyDown);
+    document.removeEventListener('keydown', handleKeyDown, true);
     modal.classList.remove('active');
     modal.style.display = 'none';
   };
@@ -33766,7 +33768,7 @@ function showBarcodeNotFoundWarning(barcode) {
     }
   };
 
-  document.addEventListener('keydown', handleKeyDown);
+  document.addEventListener('keydown', handleKeyDown, true);
   modal.style.display = 'flex';
   modal.classList.add('active');
   setTimeout(() => closeBtn.focus(), 30);
