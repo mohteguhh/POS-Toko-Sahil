@@ -7896,8 +7896,12 @@ async function handleSearchInputKeydowns(e) {
       showToast(`Barcode "${rawSearchVal}" tidak terdaftar di daftar produk!`, 'warning');
     }
     const wantAdd = typeof showAppConfirm === 'function'
-      ? await showAppConfirm(`⚠️ Barcode "${rawSearchVal}" tidak ditemukan di daftar produk!\n\nApakah Anda ingin menambahkan produk baru dengan barcode ini?`)
-      : confirm(`⚠️ Barcode "${rawSearchVal}" tidak ditemukan di daftar produk!\n\nApakah Anda ingin menambahkan produk baru dengan barcode ini?`);
+      ? await showAppConfirm(`⚠️ PERINGATAN: Barcode "${rawSearchVal}" tidak ada dalam daftar produk!\n\nPilih "Buat Produk Baru" untuk mendaftarkan produk dengan barcode ini, atau "Tutup" untuk kembali.`, {
+          title: '⚠️ Produk Tidak Ditemukan',
+          confirmText: 'Buat Produk Baru',
+          cancelText: 'Tutup'
+        })
+      : confirm(`⚠️ PERINGATAN: Barcode "${rawSearchVal}" tidak ada dalam daftar produk!\n\nBuat produk baru dengan barcode ini?`);
 
     searchInput.value = '';
     closeFloatingResults();
