@@ -33520,7 +33520,7 @@ async function saveNewLicenseFromSettings() {
   localStorage.setItem('sahil_admin_fb_secret', secret);
 
   const namaToko = (storeEl?.value || '').trim() || kode;
-  const harga = parseInt(priceEl?.value, 10) || 50000;
+  const harga = parseInt(priceEl?.value, 10) || 100000;
   const bulan = Math.max(1, parseInt(monthsEl?.value, 10) || 1);
 
   const now = new Date();

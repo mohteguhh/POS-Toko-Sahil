@@ -79,8 +79,8 @@ async function main() {
   }
 
   const namaToko = (await ask(`>> Nama Toko (Enter = ${kode}): `)) || kode;
-  const hargaInput = await ask('>> Harga per bulan (Enter = 50000): ');
-  const harga = parseInt(hargaInput, 10) || 50000;
+  const hargaInput = await ask('>> Harga per bulan (Enter = 100000): ');
+  const harga = parseInt(hargaInput, 10) || 100000;
   const bulanInput = await ask('>> Masa aktif berapa bulan? (Enter = 1): ');
   const bulan = parseInt(bulanInput, 10) || 1;
 
