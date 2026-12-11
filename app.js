@@ -7617,15 +7617,7 @@ function filterProducts() {
     clearTimeout(filterProductsDebounceTimer);
     filterProductsDebounceTimer = null;
   }
-  const searchInput = document.getElementById('search-input');
-  if (searchInput && searchInput.value.trim() === '') {
-    executeFilterProducts();
-    return;
-  }
-  filterProductsDebounceTimer = setTimeout(() => {
-    filterProductsDebounceTimer = null;
-    executeFilterProducts();
-  }, 120);
+  executeFilterProducts();
 }
 
 function executeFilterProducts() {
