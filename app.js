@@ -2811,9 +2811,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Auto Refocus ke input pencarian sesuai tab aktif saat mengeklik area non-interaktif atau tombol POS
     const activeModal = typeof isAnyModalOrOverlayOpen === 'function' ? isAnyModalOrOverlayOpen() : document.querySelector('.modal.active, .modal-overlay.active');
     const kulakFormCard = document.getElementById('kulak-form-card');
-    const kulakFormOpen = kulakFormCard && kulakFormCard.style.display !== 'none';
+    const kulakFormOpen = activeTab === 'kulak' && kulakFormCard && kulakFormCard.style.display !== 'none';
     const bulkEditCard = document.getElementById('kulak-bulk-edit-card');
-    const bulkEditOpen = bulkEditCard && bulkEditCard.style.display !== 'none';
+    const bulkEditOpen = activeTab === 'kulak' && bulkEditCard && bulkEditCard.style.display !== 'none';
     if (!activeModal && !kulakFormOpen && !bulkEditOpen) {
       const isTypingField = e.target.closest('input, textarea, select');
       if (activeTab === 'pos') {
