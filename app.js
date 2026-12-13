@@ -33762,9 +33762,9 @@ function showBarcodeNotFoundWarning(barcode) {
       e.preventDefault();
       e.stopPropagation();
       closeBtn.click();
-    } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
-      // Blokir ketikan/scan barcode baru selama dialog peringatan masih terbuka
-      // agar kasir wajib menutup dialog secara manual terlebih dahulu
+    } else if (e.key === 'Enter' || (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey)) {
+      // Blokir ketikan, Enter dari scanner, maupun scan barcode baru selama dialog peringatan masih terbuka
+      // agar dialog tidak tertutup otomatis oleh tombol Enter bawaan scanner
       e.preventDefault();
       e.stopPropagation();
     }
