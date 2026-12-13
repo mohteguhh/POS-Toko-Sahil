@@ -7194,25 +7194,32 @@ function printShoppingList() {
 
 // --- KAMERA SCANNER BARCODE (html5-qrcode) ---
 
+// Reuse AudioContext agar bunyi bip instan tanpa overhead inisialisasi ulang
+let sharedAudioCtx = null;
+
 // Memainkan bunyi bip scanner (Web Audio API Synthesizer - 100% Offline)
 function playBeep() {
   try {
-    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const oscillator = audioCtx.createOscillator();
-    const gainNode = audioCtx.createGain();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume();
+    }
+    const oscillator = sharedAudioCtx.createOscillator();
+    const gainNode = sharedAudioCtx.createGain();
     
     oscillator.connect(gainNode);
-    gainNode.connect(audioCtx.destination);
+    gainNode.connect(sharedAudioCtx.destination);
     
     oscillator.type = 'sine';
     oscillator.frequency.value = 1200; // Frekuensi bip tinggi khas POS
-    gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime);
+    gainNode.gain.setValueAtTime(0.2, sharedAudioCtx.currentTime);
     
     oscillator.start();
-    setTimeout(() => {
-      oscillator.stop();
-      audioCtx.close();
-    }, 100);
+    oscillator.stop(sharedAudioCtx.currentTime + 0.1);
   } catch (err) {
     console.error("Gagal memainkan suara bip:", err);
   }
@@ -7618,7 +7625,16 @@ function filterProducts() {
     clearTimeout(filterProductsDebounceTimer);
     filterProductsDebounceTimer = null;
   }
-  executeFilterProducts();
+  const searchInput = document.getElementById('search-input');
+  if (searchInput && searchInput.value.trim() === '' && appConfig.posGridMode !== true) {
+    closeFloatingResults();
+    return;
+  }
+  // Debounce 120ms agar ketikan cepat scanner barcode tidak memicu filter & render DOM berulang kali
+  filterProductsDebounceTimer = setTimeout(() => {
+    filterProductsDebounceTimer = null;
+    executeFilterProducts();
+  }, 120);
 }
 
 function executeFilterProducts() {
@@ -7841,22 +7857,29 @@ async function handleSearchInputKeydowns(e) {
     let isBoxScan = false;
     let matchedUnit = null;
     
-    products.forEach(p => {
+    for (const p of products) {
       if (p.barcode && String(p.barcode).toLowerCase() === searchVal) {
         exactMatch = p;
         isBoxScan = false;
-      } else if (Array.isArray(p.units) && p.units.some(u => u.barcode && String(u.barcode).toLowerCase() === searchVal)) {
+        break;
+      } else if (Array.isArray(p.units)) {
+        const unit = p.units.find(u => u.barcode && String(u.barcode).toLowerCase() === searchVal);
+        if (unit) {
+          exactMatch = p;
+          isBoxScan = true;
+          matchedUnit = unit;
+          break;
+        }
+      }
+      if (p.has_unit_box && p.barcode_box && String(p.barcode_box).toLowerCase() === searchVal) {
         exactMatch = p;
         isBoxScan = true;
-        matchedUnit = p.units.find(u => u.barcode && String(u.barcode).toLowerCase() === searchVal);
-      } else if (p.has_unit_box && p.barcode_box && String(p.barcode_box).toLowerCase() === searchVal) {
-        exactMatch = p;
-        isBoxScan = true;
+        break;
       } else if (String(p.id).toLowerCase() === searchVal && !exactMatch) {
         exactMatch = p;
         isBoxScan = false;
       }
-    });
+    }
     
     if (exactMatch) {
       const requiredPcs = isBoxScan ? (matchedUnit ? matchedUnit.ratio : (exactMatch.isi_box || 1)) : 1;
