@@ -2817,10 +2817,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!activeModal && !kulakFormOpen && !bulkEditOpen) {
       const isTypingField = e.target.closest('input, textarea, select');
       if (activeTab === 'pos') {
-        // Jika bukan sedang fokus mengetik di input/select/textarea lain, kembalikan kursor ke search-input kasir
+        // Jika bukan sedang fokus mengetik di input/select/textarea lain, refresh tampilan kasir & kembalikan kursor ke search-input tanpa jeda
         if (!isTypingField) {
+          if (typeof renderProducts === 'function') renderProducts();
+          if (typeof renderCart === 'function') renderCart();
           focusSearchInput(true);
-          setTimeout(() => focusSearchInput(true), 0);
         }
       } else {
         const isInteractive = e.target.closest('input, textarea, select, button, label, a, .modal, .modal-content, [onclick], .product-select-checkbox');
@@ -7961,14 +7962,8 @@ async function handleSearchInputKeydowns(e) {
         focusSearchInput();
       }
     }
-    else if (e.key === 'Delete' || e.key === 'Backspace') {
+    else if (e.key === 'Delete') {
       if (selectedCartIndex >= 0 && selectedCartIndex < cart.length) {
-        // Khusus Backspace: jangan hapus produk keranjang jika user sedang mengetik di kolom pencarian
-        const searchInput = document.getElementById('search-input');
-        if (e.key === 'Backspace' && searchInput.value.length > 0) {
-          return;
-        }
-        
         e.preventDefault();
         const item = cart[selectedCartIndex];
         removeFromCart(item.cartId);
