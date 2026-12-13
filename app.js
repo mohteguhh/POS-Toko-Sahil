@@ -2817,10 +2817,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!activeModal && !kulakFormOpen && !bulkEditOpen) {
       const isTypingField = e.target.closest('input, textarea, select');
       if (activeTab === 'pos') {
-        // Jika bukan sedang fokus mengetik di input/select/textarea lain, refresh tampilan kasir & kembalikan kursor ke search-input tanpa jeda
+        // Jika bukan sedang fokus mengetik di input/select/textarea lain, kembalikan kursor ke search-input tanpa jeda
         if (!isTypingField) {
-          if (typeof renderProducts === 'function') renderProducts();
-          if (typeof renderCart === 'function') renderCart();
           focusSearchInput(true);
         }
       } else {
