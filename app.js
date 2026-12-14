@@ -14551,18 +14551,22 @@ function renderTransactionsTable() {
   let endLimit = endDateVal ? new Date(endDateVal + "T23:59:59") : null;
   
   const filteredTxs = sortedTxs.filter(tx => {
-    const itemsStr = Array.isArray(tx.items) 
-      ? tx.items.map(item => item.nama).join(" ").toLowerCase()
-      : (tx.daftar_item || tx.items || "").toLowerCase();
+    const itemsList = Array.isArray(tx.items)
+      ? tx.items
+      : (tx.items && typeof tx.items === 'object' ? Object.values(tx.items) : null);
+    const itemsStr = itemsList
+      ? itemsList.map(item => (item && item.nama) ? String(item.nama) : '').join(" ").toLowerCase()
+      : String(tx.daftar_item || tx.items || "").toLowerCase();
       
     const txDate = parseTxDate(tx.waktu);
     const waktuStr = txDate.toLocaleString('id-ID').toLowerCase();
-    const customerName = (tx.nama_pelanggan || tx.pelanggan || '').toLowerCase();
+    const customerName = String(tx.nama_pelanggan || tx.pelanggan || '').toLowerCase();
+    const totalStr = String(tx.total ?? '');
     
-    const matchesSearch = String(tx.id).toLowerCase().includes(searchVal) || 
+    const matchesSearch = String(tx.id ?? '').toLowerCase().includes(searchVal) || 
                           waktuStr.includes(searchVal) ||
                           itemsStr.includes(searchVal) ||
-                          tx.total.toString().includes(searchVal) ||
+                          totalStr.includes(searchVal) ||
                           customerName.includes(searchVal);
                           
     if (!matchesSearch) return false;
