@@ -2809,7 +2809,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     
     // Auto Refocus ke input pencarian sesuai tab aktif saat mengeklik area non-interaktif atau tombol POS
-    const activeModal = typeof isAnyModalOrOverlayOpen === 'function' ? isAnyModalOrOverlayOpen() : document.querySelector('.modal.active, .modal-overlay.active');
+    const activeModal = isFocusBlockingOverlayOpen();
     const kulakFormCard = document.getElementById('kulak-form-card');
     const kulakFormOpen = activeTab === 'kulak' && kulakFormCard && kulakFormCard.style.display !== 'none';
     const bulkEditCard = document.getElementById('kulak-bulk-edit-card');
@@ -2857,12 +2857,11 @@ document.addEventListener('DOMContentLoaded', () => {
       const input = document.getElementById('search-input');
       if (!input || document.activeElement === input) return;
 
-      // Jangan ganggu jika ada modal / popup yang aktif
-      if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
+      // Jangan ganggu jika ada modal / popup yang aktif (dan terlihat)
+      if (isFocusBlockingOverlayOpen()) return;
 
-      // Jangan ganggu jika user memang sengaja sedang mengetik di elemen input/textarea/select lain
-      const activeTag = document.activeElement ? document.activeElement.tagName : '';
-      if ((activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') && document.activeElement !== input) return;
+      // Jangan ganggu jika user memang sengaja sedang mengetik di kolom lain yang terlihat
+      if (isTypingInVisibleOtherField(input)) return;
 
       // Abaikan tombol modifier atau fungsi khusus tertentu
       if (e.ctrlKey || e.altKey || e.metaKey) return;
@@ -2912,11 +2911,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // Interval penjaga fokus super-responsif: pastikan di tab Kasir kursor tidak pernah lepas dari kolom pencarian
   setInterval(() => {
     if (typeof activeTab === 'undefined' || activeTab === 'pos') {
-      if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
+      if (isFocusBlockingOverlayOpen()) return;
       const searchInput = document.getElementById('search-input');
       if (searchInput && document.activeElement !== searchInput) {
-        const currentTag = document.activeElement ? document.activeElement.tagName : '';
-        const isUserTypingElsewhere = (currentTag === 'INPUT' || currentTag === 'TEXTAREA' || currentTag === 'SELECT') && document.activeElement !== searchInput;
+        const isUserTypingElsewhere = isTypingInVisibleOtherField(searchInput);
         if (!isUserTypingElsewhere) {
           focusSearchInput(true);
         }
@@ -2929,9 +2927,8 @@ document.addEventListener('DOMContentLoaded', () => {
     searchInput.addEventListener('blur', () => {
       setTimeout(() => {
         if (typeof activeTab === 'undefined' || activeTab === 'pos') {
-          if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
-          const currentTag = document.activeElement ? document.activeElement.tagName : '';
-          const isUserTypingElsewhere = (currentTag === 'INPUT' || currentTag === 'TEXTAREA' || currentTag === 'SELECT') && document.activeElement !== searchInput;
+          if (isFocusBlockingOverlayOpen()) return;
+          const isUserTypingElsewhere = isTypingInVisibleOtherField(searchInput);
           if (!isUserTypingElsewhere && document.activeElement !== searchInput) {
             focusSearchInput(true);
           }
@@ -4563,6 +4560,49 @@ function isMobileMode() {
 }
 
 // Helper untuk mengecek apakah ada modal, dialog, atau panel popup yang sedang aktif/terbuka
+// Versi "yang benar-benar terlihat" untuk penjaga fokus kolom pencarian.
+// Popup/kolom yang sudah tidak tampil di layar tidak boleh menahan kursor.
+function isElementShownOnScreen(el) {
+  return !!el && el.getClientRects().length > 0;
+}
+
+function isFocusBlockingOverlayOpen() {
+  const allModals = document.querySelectorAll('.modal, .modal-overlay');
+  for (let i = 0; i < allModals.length; i++) {
+    const el = allModals[i];
+    const markedOpen = el.classList.contains('active') || (el.style.display && el.style.display !== 'none');
+    if (markedOpen && isElementShownOnScreen(el)) return true;
+  }
+  const cameraScanner = document.getElementById('camera-scanner-wrapper');
+  if (cameraScanner && cameraScanner.classList.contains('active') && isElementShownOnScreen(cameraScanner)) return true;
+  const bottomSheet = document.getElementById('m3-bottom-sheet');
+  if (bottomSheet && bottomSheet.classList.contains('active')) return true;
+  const mobileCheckout = document.getElementById('pos-right-section');
+  if (mobileCheckout && mobileCheckout.classList.contains('mobile-panel-open')) return true;
+  if (typeof activeTab !== 'undefined' && activeTab === 'kulak') {
+    const kulakForm = document.getElementById('kulak-form-card');
+    if (kulakForm && kulakForm.style.display !== 'none' && isElementShownOnScreen(kulakForm)) return true;
+    const bulkEdit = document.getElementById('kulak-bulk-edit-card');
+    if (bulkEdit && bulkEdit.style.display !== 'none' && isElementShownOnScreen(bulkEdit)) return true;
+  }
+  return false;
+}
+
+// True hanya jika user memang sedang mengetik di kolom lain yang TERLIHAT di layar
+function isTypingInVisibleOtherField(searchInput) {
+  const el = document.activeElement;
+  if (!el || el === searchInput || el === document.body) return false;
+  if (!isElementShownOnScreen(el)) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const t = (el.type || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color', 'image'].includes(t);
+  }
+  return false;
+}
+
 function isAnyModalOrOverlayOpen() {
   const allModals = document.querySelectorAll('.modal, .modal-overlay');
   for (let i = 0; i < allModals.length; i++) {
@@ -4607,9 +4647,8 @@ function focusSearchInput(forceFocus = false) {
   const doFocus = () => {
     const input = document.getElementById('search-input');
     if (input && (typeof activeTab === 'undefined' || activeTab === 'pos')) {
-      if (!isAnyModalOrOverlayOpen()) {
-        const activeTag = document.activeElement ? document.activeElement.tagName : '';
-        const isTypingOther = (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') && document.activeElement !== input;
+      if (!isFocusBlockingOverlayOpen()) {
+        const isTypingOther = isTypingInVisibleOtherField(input);
         if (!isTypingOther && document.activeElement !== input) {
           input.focus();
         }
@@ -33799,3 +33838,145 @@ function showBarcodeNotFoundWarning(barcode) {
   modal.classList.add('active');
   setTimeout(() => closeBtn.focus(), 30);
 }
+
+
+// ==========================================================================
+// PENJAGA FOKUS: Halaman Produk & Sales > Belanja Mandiri
+// Kursor selalu dikembalikan ke kolom pencarian, kecuali saat ada modal/
+// form kulak terbuka atau user sedang mengetik di kolom input lain.
+// ==========================================================================
+(function setupSearchFocusGuard() {
+  function getGuardedSearchInput() {
+    if (typeof activeTab === 'undefined') return null;
+    if (activeTab === 'products') {
+      return document.getElementById('product-list-search');
+    }
+    if (activeTab === 'kulak') {
+      const pane = document.getElementById('subpane-kulak-manual');
+      if (!pane || pane.style.display === 'none') return null;
+      return document.getElementById('kulak-search-input');
+    }
+    return null;
+  }
+
+  // Elemen yang memang dipakai untuk mengetik/memilih (jangan direbut fokusnya)
+  function isEditingOtherField(input) {
+    return isTypingInVisibleOtherField(input);
+  }
+
+  function guardFocus() {
+    const input = getGuardedSearchInput();
+    if (!input || input.disabled || input.offsetParent === null) return;
+    if (document.activeElement === input) return;
+    if (typeof isMobileMode === 'function' && isMobileMode()) return;
+    if (isFocusBlockingOverlayOpen()) return;
+    if (isEditingOtherField(input)) return;
+    // Jangan ganggu saat user sedang menyeleksi teks di halaman
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && sel.type === 'Range' && !input.contains(sel.anchorNode)) return;
+    input.focus({ preventScroll: true });
+  }
+
+  function start() {
+    // Interval penjaga (sama seperti halaman Kasir)
+    setInterval(guardFocus, 150);
+
+    // Setelah klik apa pun (termasuk tombol), kembalikan fokus
+    document.addEventListener('click', () => setTimeout(guardFocus, 0), true);
+
+    // Saat kursor keluar dari kolom pencarian
+    ['product-list-search', 'kulak-search-input'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('blur', () => setTimeout(guardFocus, 50));
+    });
+
+    // Kembali dari aplikasi lain / minimize
+    window.addEventListener('focus', () => setTimeout(guardFocus, 0));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') setTimeout(guardFocus, 0);
+    });
+
+    // Setelah memilih filter (dropdown/checkbox), langsung balik ke pencarian
+    document.addEventListener('change', (e) => {
+      const input = getGuardedSearchInput();
+      const t = e.target;
+      if (!input || !t || t === input) return;
+      if (t.closest && t.closest('.modal, .modal-overlay, #kulak-form-card, #kulak-bulk-edit-card')) return;
+      if (t.tagName === 'SELECT' || (t.tagName === 'INPUT' && ['checkbox', 'radio'].includes((t.type || '').toLowerCase()))) {
+        setTimeout(() => { if (document.activeElement === t) t.blur(); guardFocus(); }, 0);
+      }
+    }, true);
+
+    // Ketikan / scanner barcode saat kursor melenceng: arahkan ke kolom pencarian
+    window.addEventListener('keydown', (e) => {
+      const input = getGuardedSearchInput();
+      if (!input || document.activeElement === input) return;
+      if (isFocusBlockingOverlayOpen()) return;
+      if (isEditingOtherField(input)) return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace') {
+        input.focus({ preventScroll: true });
+      }
+    }, true);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();
+
+
+// ==========================================================================
+// DIAGNOSA FOKUS KASIR — tekan Ctrl+Alt+D saat kursor tidak mau masuk ke
+// kolom pencarian, lalu foto/screenshot hasilnya.
+// ==========================================================================
+(function setupFocusDiagnostics() {
+  function describe(el) {
+    if (!el) return '(tidak ada)';
+    if (el === document.body) return 'BODY (tidak ada kolom yang fokus)';
+    let s = el.tagName.toLowerCase();
+    if (el.id) s += '#' + el.id;
+    else if (el.className && typeof el.className === 'string') s += '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.');
+    if (el.type) s += ' [type=' + el.type + ']';
+    const pane = el.closest && el.closest('.tab-pane');
+    if (pane) s += ' di ' + pane.id;
+    s += isElementShownOnScreen(el) ? ' (terlihat)' : ' (TIDAK terlihat)';
+    return s;
+  }
+  function collect() {
+    const lines = [];
+    lines.push('Tab aktif: ' + (typeof activeTab !== 'undefined' ? activeTab : '?'));
+    lines.push('Jendela aplikasi fokus: ' + (document.hasFocus() ? 'ya' : 'TIDAK'));
+    lines.push('Elemen fokus: ' + describe(document.activeElement));
+    const open = [];
+    document.querySelectorAll('.modal, .modal-overlay').forEach(el => {
+      const cls = el.classList.contains('active');
+      const disp = el.style.display;
+      if (cls || (disp && disp !== 'none')) {
+        open.push('- ' + (el.id || el.className) + ' (active=' + cls + ', display=' + (disp || '-') + ', ' + (isElementShownOnScreen(el) ? 'terlihat' : 'tidak terlihat') + ')');
+      }
+    });
+    lines.push('Popup ditandai terbuka: ' + (open.length ? '\n' + open.join('\n') : 'tidak ada'));
+    const cam = document.getElementById('camera-scanner-wrapper');
+    lines.push('Scanner kamera: ' + (cam && cam.classList.contains('active') ? 'AKTIF' : 'mati'));
+    const kf = document.getElementById('kulak-form-card');
+    const be = document.getElementById('kulak-bulk-edit-card');
+    lines.push('Form kulak: ' + (kf ? kf.style.display || '-' : '?') + ' | Edit semua stok: ' + (be ? be.style.display || '-' : '?'));
+    lines.push('Penahan fokus (lama/baru): ' + isAnyModalOrOverlayOpen() + ' / ' + isFocusBlockingOverlayOpen());
+    const si = document.getElementById('search-input');
+    lines.push('Mengetik di kolom lain: ' + isTypingInVisibleOtherField(si));
+    lines.push('Kolom pencarian kasir: ' + describe(si) + (si && si.disabled ? ' DISABLED' : '') + (si && si.readOnly ? ' READONLY' : ''));
+    return lines.join('\n');
+  }
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.altKey && (e.key === 'd' || e.key === 'D')) {
+      e.preventDefault();
+      const report = collect();
+      console.log('[DIAGNOSA FOKUS]\n' + report);
+      if (typeof showAppAlert === 'function') showAppAlert(report, { title: 'Diagnosa Fokus Kasir' });
+      else alert(report);
+    }
+  }, true);
+})();

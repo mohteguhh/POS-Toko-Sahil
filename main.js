@@ -153,6 +153,17 @@ function createWindow() {
     mainWindow.show();
   });
 
+  // Pastikan fokus keyboard selalu kembali ke halaman saat jendela aktif lagi
+  // (setelah dialog pilih file / print / Alt+Tab di Windows)
+  const refocusPage = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isFocused()) {
+      mainWindow.webContents.focus();
+    }
+  };
+  mainWindow.on('focus', refocusPage);
+  mainWindow.on('restore', refocusPage);
+  mainWindow.on('show', refocusPage);
+
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
     console.error('Gagal memuat halaman:', errorCode, errorDescription, validatedURL);
   });
