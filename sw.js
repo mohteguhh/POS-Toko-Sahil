@@ -1,9 +1,9 @@
-const CACHE_NAME = 'kasirkilat-cache-v49';
+const CACHE_NAME = 'kasirkilat-cache-v50';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
   './style.css?v=7.0',
-  './app.js?v=6.5',
+  './app.js?v=6.6',
   './manifest.json',
   './icon-192.svg',
   './icon-512.svg',

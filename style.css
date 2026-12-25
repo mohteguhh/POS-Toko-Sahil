@@ -6498,3 +6498,32 @@ body.print-landscape {
     display: none !important;
   }
 }
+
+/* === Kartu ringkasan Analisis: sejajar & rata (semua ukuran layar) === */
+.metrics-grid { align-items: stretch; }
+.metrics-grid > .fin-card {
+  justify-content: flex-start !important;
+  height: 100%;
+}
+.metrics-grid > .fin-card > .fin-card-white-box {
+  flex: 1 1 auto;
+  justify-content: flex-start !important;
+}
+.metrics-grid > .fin-card .fin-card-top {
+  min-height: 2.6rem;
+}
+.metrics-grid > .fin-card .fin-card-label {
+  display: block;
+  min-height: 1.1em;
+}
+.metrics-grid > .fin-card .fin-card-main-content {
+  min-height: 2.6rem;
+}
+.metrics-grid > .fin-card .fin-card-desc {
+  min-height: 2.6em; /* 2 baris, agar deskripsi 1 baris & 2 baris sama tinggi */
+}
+.metrics-grid > .fin-card #stat-ewallet-info {
+  min-height: 0;
+  margin-top: auto !important;
+  padding-top: 0.35rem;
+}

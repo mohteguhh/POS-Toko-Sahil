@@ -645,6 +645,9 @@ function escapeJsQuotes(str) {
 let cart = safeJsonParse('kasir_active_cart', []);
 let lastTransactionChange = null;
 let heldCarts = safeJsonParse('kasir_held_carts', []);
+// Antrean transaksi yang gagal terkirim ke cloud (dikirim ulang otomatis saat online)
+let isProcessingOfflineQueue = false;
+let offlineQueue = (() => { const q = safeJsonParse('kasir_offline_queue', []); return Array.isArray(q) ? q : []; })();
 let transactions = []; // Riwayat transaksi lokal untuk analisis
 let categories = ['All'];
 let activeTab = 'pos'; // Default active tab
@@ -1225,6 +1228,137 @@ async function testFirebaseConnection() {
   }
 }
 
+// Waktu transaksi dalam milidetik, dengan cache (dipakai untuk mengurutkan/menghitung belasan ribu transaksi)
+const __txTimeMsCache = new Map();
+function txTimeMs(waktu) {
+  if (typeof waktu === 'string' && waktu) {
+    let v = __txTimeMsCache.get(waktu);
+    if (v === undefined) {
+      v = parseTxDate(waktu).getTime();
+      if (__txTimeMsCache.size > 200000) __txTimeMsCache.clear();
+      __txTimeMsCache.set(waktu, v);
+    }
+    return v;
+  }
+  return parseTxDate(waktu).getTime();
+}
+
+// Hangatkan cache tanggal di waktu senggang agar tab Analisis/Transaksi langsung cepat saat dibuka
+function warmTxDateCachesInIdle() {
+  const list = Array.isArray(transactions) ? transactions : [];
+  let i = 0;
+  const step = (deadline) => {
+    const until = performance.now() + 8;
+    while (i < list.length && (deadline && deadline.timeRemaining ? deadline.timeRemaining() > 1 : performance.now() < until)) {
+      const w = list[i++] && list[i - 1].waktu;
+      if (w) { parseTxDateStr(w); txTimeMs(w); }
+    }
+    if (i < list.length) schedule();
+  };
+  const schedule = () => (typeof window.requestIdleCallback === 'function') ? window.requestIdleCallback(step, { timeout: 2000 }) : setTimeout(step, 30);
+  schedule();
+}
+
+// ── Riwayat transaksi bertahap ────────────────────────────────────────────────
+// Saat aplikasi dibuka, hanya transaksi TX_RECENT_DAYS hari terakhir + bon belum lunas yang diunduh
+// (sekitar 1 MB, bukan belasan MB), sehingga kasir langsung siap. Riwayat lengkap dimuat belakangan:
+// otomatis saat kasir sedang santai, atau langsung saat membuka fitur yang membutuhkannya.
+const TX_RECENT_DAYS = 8;
+let txHistoryState = 'full';          // 'recent' | 'loading' | 'full'
+let txRecentCutoffDateStr = '';       // 'YYYY-MM-DD' tanggal paling awal yang sudah termuat saat mode 'recent'
+let txFullHistoryLoader = null;
+let txFullHistoryPromise = null;
+let lastUserInputAt = Date.now();
+['keydown', 'pointerdown', 'touchstart'].forEach(evt => document.addEventListener(evt, () => { lastUserInputAt = Date.now(); }, { capture: true, passive: true }));
+
+function isFullTxHistoryReady() { return txHistoryState === 'full'; }
+
+function showTxHistoryNotice(msg, autoHideMs = 0) {
+  let el = document.getElementById('tx-history-notice');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'tx-history-notice';
+    el.style.cssText = 'position:fixed; left:50%; bottom:90px; transform:translateX(-50%); background:#1e293b; color:#fff; padding:0.6rem 1rem; border-radius:10px; font-size:0.85rem; font-weight:600; z-index:99999; box-shadow:0 6px 20px rgba(0,0,0,0.25); max-width:90vw; text-align:center;';
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._hideTimer);
+  if (autoHideMs) el._hideTimer = setTimeout(() => { el.style.display = 'none'; }, autoHideMs);
+}
+
+function ensureFullTxHistory(showNotice = false) {
+  if (txHistoryState === 'full') return Promise.resolve();
+  if (showNotice) showTxHistoryNotice('⏳ Memuat seluruh riwayat transaksi, mohon tunggu sebentar…');
+  if (!txFullHistoryPromise) {
+    if (txFullHistoryLoader) {
+      txHistoryState = 'loading';
+      txFullHistoryPromise = txFullHistoryLoader();
+    } else {
+      txFullHistoryPromise = new Promise(resolve => {
+        const iv = setInterval(() => { if (txHistoryState === 'full') { clearInterval(iv); resolve(); } }, 300);
+      });
+    }
+    txFullHistoryPromise.then(() => {
+      const el = document.getElementById('tx-history-notice');
+      if (el && el.style.display !== 'none') showTxHistoryNotice('✅ Riwayat transaksi lengkap sudah dimuat', 2000);
+    });
+  }
+  return txFullHistoryPromise;
+}
+
+// Jalankan fn setelah riwayat lengkap tersedia (langsung jika sudah)
+function runWithFullTxHistory(fn) {
+  if (isFullTxHistoryReady()) return fn();
+  ensureFullTxHistory(true).then(() => fn());
+}
+
+// Apakah periode yang dipilih di Analisis membutuhkan transaksi lebih lama dari yang sudah termuat?
+function analyticsPeriodNeedsFullHistory() {
+  if (isFullTxHistoryReady() || !txRecentCutoffDateStr) return false;
+  const type = document.getElementById('analytics-filter-type')?.value || 'hari';
+  const today = getLocalISODate(new Date()).slice(0, 10);
+  if (type === 'hari') {
+    const d = document.getElementById('analytics-filter-date')?.value || today;
+    return d < txRecentCutoffDateStr;
+  }
+  if (type === 'rentang') {
+    const sd = document.getElementById('analytics-filter-start-date')?.value || '';
+    return !sd || sd < txRecentCutoffDateStr;
+  }
+  if (type === 'bulan') {
+    const m = document.getElementById('analytics-filter-month')?.value || today.slice(0, 7);
+    return (m + '-01') < txRecentCutoffDateStr;
+  }
+  return true; // tahun / semua
+}
+
+// Muat riwayat lengkap di latar belakang saat kasir sedang santai (tidak ada ketikan/scan 15 detik, keranjang kosong)
+function scheduleFullTxHistoryWhenIdle() {
+  const startedAt = Date.now();
+  const iv = setInterval(() => {
+    if (txHistoryState === 'full' || txFullHistoryPromise || !txFullHistoryLoader) { clearInterval(iv); return; }
+    const cartEmpty = typeof cart === 'undefined' || !Array.isArray(cart) || cart.length === 0;
+    if (Date.now() - startedAt > 20000 && Date.now() - lastUserInputAt > 15000 && cartEmpty) {
+      clearInterval(iv);
+      ensureFullTxHistory(false);
+    }
+  }, 5000);
+}
+
+// Jika aturan Firebase belum punya index, kembali ke cara lama (unduh semua) dan ingat selama 1 hari
+try {
+  if (window.firebase && typeof firebase.onLog === 'function') {
+    firebase.onLog((entry) => {
+      const msg = String((entry && entry.message) || '');
+      if (/unspecified index/i.test(msg) && /transactions/.test(msg)) {
+        localStorage.setItem('kasir_tx_noindex_until', String(Date.now() + 24 * 3600 * 1000));
+        if (txHistoryState !== 'full') ensureFullTxHistory(false);
+      }
+    }, { level: 'warn' });
+  }
+} catch (e) {}
+
 function parseTxDate(waktu) {
   if (!waktu) return new Date();
   if (typeof waktu === 'object') {
@@ -1246,28 +1380,98 @@ function setupDatabaseListeners() {
   console.log(`🔥 Menyiapkan listener Realtime Database untuk toko: ${currentLicenseKey}...`);
 
   // ─── LISTENER PRODUK ──────────────────────────────────────────────────────
+  // Inkremental: setiap penjualan mengubah stok beberapa produk saja. Dulu seluruh produk (ribuan)
+  // diproses, disimpan & digambar ulang di setiap perangkat setiap kali ada penjualan.
   const prodRef = firebaseDb.ref(getStorePath('products'));
-  const prodCallback = snapshot => {
-    const data = snapshot.val();
-    if (data) {
-      const cloudProds = Object.values(data);
+  let prodInitialDone = false;
+  const prodInitialBuffer = new Map();
+  let prodPending = [];
+  let prodFlushTimer = null;
+  let prodRenderTimer = null;
+  let prodCatsDirty = false;
+
+  const refreshProductViews = (fullRefresh) => {
+    saveProductsLocally();
+    if (fullRefresh || prodCatsDirty) { updateCategoriesList(); updateRacksList(); prodCatsDirty = false; }
+    if (typeof renderProductsTable === 'function') renderProductsTable();
+    if (typeof renderPosProducts === 'function') renderPosProducts();
+  };
+  const scheduleProdRender = () => {
+    if (prodRenderTimer) clearTimeout(prodRenderTimer);
+    prodRenderTimer = setTimeout(() => { prodRenderTimer = null; refreshProductViews(false); }, 300);
+  };
+  const flushProdPending = () => {
+    prodFlushTimer = null;
+    if (!prodInitialDone || prodPending.length === 0) return;
+    const batch = prodPending; prodPending = [];
+    const indexById = new Map();
+    products.forEach((p, i) => { if (p && p.id !== undefined) indexById.set(String(p.id), i); });
+    const removeIdx = new Set();
+    batch.forEach(([type, key, val]) => {
+      if (type === 'del') {
+        const i = indexById.get(String((val && val.id) || key));
+        if (i !== undefined) removeIdx.add(i);
+        return;
+      }
+      const id = String(val.id !== undefined ? val.id : key);
+      const i = indexById.get(id);
+      if (i !== undefined) {
+        const prev = products[i];
+        if (prev && (prev.kategori !== val.kategori || prev.rak !== val.rak)) prodCatsDirty = true;
+        products[i] = val;
+        removeIdx.delete(i);
+      } else {
+        products.push(val);
+        indexById.set(id, products.length - 1);
+        prodCatsDirty = true;
+      }
+    });
+    if (removeIdx.size > 0) { products = products.filter((_, i) => !removeIdx.has(i)); prodCatsDirty = true; }
+    scheduleProdRender();
+  };
+  const queueProd = (item) => {
+    prodPending.push(item);
+    if (!prodFlushTimer) prodFlushTimer = setTimeout(flushProdPending, 30);
+  };
+  const onProdSet = snap => {
+    const val = snap.val();
+    if (!val || typeof val !== 'object') return;
+    if (!prodInitialDone) { prodInitialBuffer.set(snap.key, val); return; }
+    queueProd(['set', snap.key, val]);
+  };
+  const onProdRemoved = snap => {
+    if (!prodInitialDone) { prodInitialBuffer.delete(snap.key); return; }
+    queueProd(['del', snap.key, snap.val()]);
+  };
+  prodRef.on('child_added', onProdSet, err => console.error('❌ RTDB Products Error:', err.message));
+  prodRef.on('child_changed', onProdSet);
+  prodRef.on('child_removed', onProdRemoved);
+  prodRef.once('value').then(() => {
+    prodInitialDone = true;
+    if (prodInitialBuffer.size > 0) {
+      const cloudProds = Array.from(prodInitialBuffer.values());
       console.log(`📦 RTDB produk (${currentLicenseKey}): ${cloudProds.length}`);
       products = cloudProds;
-      saveProductsLocally();
-      updateCategoriesList();
-      updateRacksList();
-      if (typeof renderProductsTable === 'function') renderProductsTable();
-      if (typeof renderPosProducts === 'function') renderPosProducts();
+      refreshProductViews(true);
     }
-  };
-  prodRef.on('value', prodCallback, err => console.error('❌ RTDB Products Error:', err.message));
-  fbUnsubscribes.push(() => prodRef.off('value', prodCallback));
+    prodInitialBuffer.clear();
+    flushProdPending();
+  }).catch(err => console.error('❌ RTDB Products Error:', err.message));
+  fbUnsubscribes.push(() => {
+    prodRef.off('child_added', onProdSet);
+    prodRef.off('child_changed', onProdSet);
+    prodRef.off('child_removed', onProdRemoved);
+    if (prodFlushTimer) clearTimeout(prodFlushTimer);
+    if (prodRenderTimer) clearTimeout(prodRenderTimer);
+  });
 
-  // ─── LISTENER TRANSAKSI ───────────────────────────────────────────────────
+  // ─── LISTENER TRANSAKSI (INKREMENTAL) ─────────────────────────────────────
+  // Dulu memakai 'value' pada seluruh node transaksi: setiap ada 1 penjualan, SEMUA transaksi
+  // (belasan ribu) diproses & diurutkan ulang di setiap perangkat (±0,5 detik macet per penjualan).
+  // Sekarang memakai child_added/child_changed/child_removed: hanya transaksi yang berubah yang diproses.
   const txRef = firebaseDb.ref(getStorePath('transactions'));
-  const txCallback = snapshot => {
-    const data = snapshot.val();
-    const cloudTxs = data ? Object.values(data) : [];
+  // Penggabungan awal (sekali saat listener dipasang): cloud + transaksi offline lokal
+  const txInitialMerge = (cloudTxs, scopeCutoffIso = null) => {
     
     // Gabungkan transaksi: Cloud + Transaksi lokal yang belum sempat terunggah (Offline)
     // Transaksi dari cloud adalah acuan, TETAPI transaksi lokal yang dibuat saat mode offline/expired
@@ -1305,7 +1509,10 @@ function setupDatabaseListeners() {
       // Jika transaksi ada di lokal tetapi belum ada di cloud, pertahankan dan siapkan upload ke cloud!
       if (!txMap.has(localTx.id)) {
         txMap.set(localTx.id, localTx);
-        localTxsToUpload.push(localTx);
+        // Saat baru memuat transaksi beberapa hari terakhir saja, transaksi lokal yang lebih lama
+        // memang tidak ikut terunduh (bukan berarti belum tersimpan di cloud), jadi jangan diunggah ulang.
+        const inScope = !scopeCutoffIso || String(localTx.waktu || '') >= scopeCutoffIso || Number(localTx.sisa_piutang) > 0;
+        if (inScope) localTxsToUpload.push(localTx);
       }
     });
 
@@ -1323,11 +1530,15 @@ function setupDatabaseListeners() {
       });
     }
 
-    const mergedTxs = Array.from(txMap.values());
-    mergedTxs.sort((a, b) => parseTxDate(b.waktu).getTime() - parseTxDate(a.waktu).getTime());
+    // Urutkan terbaru -> terlama (waktu di-parse sekali per transaksi, bukan di setiap perbandingan)
+    const mergedTxs = Array.from(txMap.values())
+      .map(tx => [txTimeMs(tx.waktu), tx])
+      .sort((a, b) => b[0] - a[0])
+      .map(pair => pair[1]);
     console.log(`🧾 RTDB transaksi aktif (${currentLicenseKey}): ${mergedTxs.length}`);
     transactions = mergedTxs;
     saveTransactionsLocally();
+    warmTxDateCachesInIdle();
     if (activeTab === 'transactions' && typeof renderTransactionsTable === 'function') renderTransactionsTable();
     if (activeTab === 'customers' && typeof renderCustomerDebtBook === 'function') renderCustomerDebtBook();
     if (activeTab === 'analytics') {
@@ -1335,8 +1546,179 @@ function setupDatabaseListeners() {
       if (typeof updateAnalytics === 'function') updateAnalytics();
     }
   };
-  txRef.on('value', txCallback, err => console.error('❌ RTDB Transactions Error:', err.message));
-  fbUnsubscribes.push(() => txRef.off('value', txCallback));
+
+  let txInitialDone = false;
+  const txInitialBuffer = new Map();
+  let txPending = [];
+  let txFlushTimer = null;
+  let txRenderTimer = null;
+
+  const txTimeOf = (tx) => txTimeMs(tx && tx.waktu);
+  const insertTxSorted = (tx) => {
+    // transactions diurutkan terbaru -> terlama; cari posisi dengan binary search
+    const t = txTimeOf(tx);
+    let lo = 0, hi = transactions.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (txTimeOf(transactions[mid]) > t) lo = mid + 1; else hi = mid;
+    }
+    transactions.splice(lo, 0, tx);
+  };
+
+  const scheduleTxRender = () => {
+    if (txRenderTimer) clearTimeout(txRenderTimer);
+    txRenderTimer = setTimeout(() => {
+      txRenderTimer = null;
+      if (activeTab === 'transactions' && typeof renderTransactionsTable === 'function') renderTransactionsTable();
+      if (activeTab === 'customers' && typeof renderCustomerDebtBook === 'function') renderCustomerDebtBook();
+      if (activeTab === 'analytics' && typeof updateAnalytics === 'function') updateAnalytics();
+    }, 400);
+  };
+
+  const flushTxPending = () => {
+    txFlushTimer = null;
+    if (!txInitialDone || txPending.length === 0) return;
+    const batch = txPending; txPending = [];
+    if (!Array.isArray(transactions)) transactions = [];
+    let changed = false;
+    batch.forEach(([type, key, val]) => {
+      if (type === 'del') {
+        const idx = transactions.findIndex(t => t && (t.id === key || t.id_transaksi === key));
+        if (idx !== -1) { transactions.splice(idx, 1); changed = true; }
+        return;
+      }
+      const id = val.id || val.id_transaksi || key;
+      if (!id || recentlyDeletedTxIds.has(id)) return;
+      const tx = { ...val, id };
+      const idx = transactions.findIndex(t => t && t.id === id);
+      if (idx !== -1) {
+        const sameTime = txTimeOf(transactions[idx]) === txTimeOf(tx);
+        if (sameTime) { transactions[idx] = tx; }
+        else { transactions.splice(idx, 1); insertTxSorted(tx); }
+      } else {
+        insertTxSorted(tx);
+      }
+      changed = true;
+    });
+    if (changed) {
+      saveTransactionsLocally();
+      scheduleTxRender();
+    }
+  };
+
+  const queueTx = (item) => {
+    txPending.push(item);
+    if (!txFlushTimer) txFlushTimer = setTimeout(flushTxPending, 30);
+  };
+
+  const onTxSet = snap => {
+    const val = snap.val();
+    if (!val || typeof val !== 'object') return;
+    if (!txInitialDone) { txInitialBuffer.set(snap.key, val); return; }
+    queueTx(['set', snap.key, val]);
+  };
+  // Listener seluruh node: child_removed = transaksi benar-benar dihapus
+  const onTxRemovedFull = snap => {
+    if (!txInitialDone) { txInitialBuffer.delete(snap.key); return; }
+    queueTx(['del', (snap.val() && snap.val().id) || snap.key]);
+  };
+  // Listener sebagian (query): child_removed juga terjadi saat transaksi sekadar keluar dari
+  // kriteria (misal bon yang baru lunas), jadi cek dulu apakah transaksinya masih ada di cloud.
+  const onTxRemovedQuery = snap => {
+    const key = snap.key;
+    if (!txInitialDone) return;
+    txRef.child(key).once('value').then(s2 => {
+      if (s2.exists()) queueTx(['set', key, s2.val()]);
+      else queueTx(['del', (snap.val() && snap.val().id) || key]);
+    }).catch(() => {});
+  };
+
+  const attachFullTxListener = (firstLoad) => new Promise((resolve) => {
+    if (txHistoryState !== 'full') txHistoryState = 'loading';
+    const fullBuffer = new Map();
+    let fullDone = false;
+    const onFullSet = snap => {
+      const val = snap.val();
+      if (!val || typeof val !== 'object') return;
+      if (!fullDone) { fullBuffer.set(snap.key, val); return; }
+      queueTx(['set', snap.key, val]);
+    };
+    const onFullRemoved = snap => {
+      if (!fullDone) { fullBuffer.delete(snap.key); return; }
+      queueTx(['del', (snap.val() && snap.val().id) || snap.key]);
+    };
+    txRef.on('child_added', onFullSet, err => console.error('❌ RTDB Transactions Error:', err.message));
+    txRef.on('child_changed', onFullSet);
+    txRef.on('child_removed', onFullRemoved);
+    fbUnsubscribes.push(() => {
+      txRef.off('child_added', onFullSet);
+      txRef.off('child_changed', onFullSet);
+      txRef.off('child_removed', onFullRemoved);
+    });
+    // 'once value' di ref yang sama tidak mengunduh ulang; dipakai sebagai tanda data awal sudah lengkap
+    txRef.once('value').then(() => {
+      fullDone = true;
+      txInitialDone = true;
+      detachPartialTxListeners();
+      txInitialMerge(Array.from(fullBuffer.values()));
+      fullBuffer.clear();
+      txHistoryState = 'full';
+      txFullHistoryLoader = null;
+      flushTxPending();
+      resolve();
+    }).catch(err => { console.error('❌ RTDB Transactions Error:', err.message); resolve(); });
+  });
+
+  // ── Muat cepat: hanya transaksi beberapa hari terakhir + semua bon yang belum lunas ──
+  // Butuh ".indexOn": ["waktu", "sisa_piutang"] pada aturan Firebase stores/$store/transactions.
+  // Riwayat lengkap dimuat belakangan (saat kasir sedang santai, atau saat fitur yang butuh riwayat dibuka).
+  const partialOffs = [];
+  const detachPartialTxListeners = () => { while (partialOffs.length) { try { partialOffs.pop()(); } catch (e) {} } };
+  const noIndexUntil = Number(localStorage.getItem('kasir_tx_noindex_until') || 0);
+  const useFastStart = Date.now() > noIndexUntil;
+
+  if (!useFastStart) {
+    txHistoryState = 'loading';
+    txFullHistoryLoader = null;
+    attachFullTxListener(true);
+  } else {
+    const cutoff = new Date();
+    cutoff.setHours(0, 0, 0, 0);
+    cutoff.setDate(cutoff.getDate() - (TX_RECENT_DAYS - 1));
+    const cutoffIso = cutoff.toISOString();
+    txRecentCutoffDateStr = getLocalISODate(cutoff).slice(0, 10);
+    txHistoryState = 'recent';
+
+    const qRecent = txRef.orderByChild('waktu').startAt(cutoffIso);
+    const qBon = txRef.orderByChild('sisa_piutang').startAt(1);
+    [qRecent, qBon].forEach(q => {
+      q.on('child_added', onTxSet, err => console.error('❌ RTDB Transactions Error:', err.message));
+      q.on('child_changed', onTxSet);
+      q.on('child_removed', onTxRemovedQuery);
+      partialOffs.push(() => { q.off('child_added', onTxSet); q.off('child_changed', onTxSet); q.off('child_removed', onTxRemovedQuery); });
+    });
+    fbUnsubscribes.push(detachPartialTxListeners);
+
+    Promise.all([qRecent.once('value'), qBon.once('value')]).then(() => {
+      if (txHistoryState === 'full') return; // riwayat lengkap sudah lebih dulu selesai
+      txInitialDone = true;
+      txInitialMerge(Array.from(txInitialBuffer.values()), cutoffIso);
+      txInitialBuffer.clear();
+      flushTxPending();
+      scheduleFullTxHistoryWhenIdle();
+    }).catch(err => console.error('❌ RTDB Transactions Error:', err.message));
+
+    txFullHistoryLoader = () => attachFullTxListener(false);
+  }
+
+  fbUnsubscribes.push(() => {
+    if (txFlushTimer) clearTimeout(txFlushTimer);
+    if (txRenderTimer) clearTimeout(txRenderTimer);
+    txFullHistoryLoader = null;
+    txFullHistoryPromise = null;
+    // Listener dilepas (ganti lisensi / offline): jangan biarkan fitur menunggu riwayat selamanya
+    txHistoryState = 'full';
+  });
 
   // ─── LISTENER PELANGGAN ───────────────────────────────────────────────────
   const custRef = firebaseDb.ref(getStorePath('customers'));
@@ -2146,6 +2528,23 @@ async function clearFirestoreTransactions() {
 
 // Fungsi Backup & Restore Database Lokal (JSON)
 function exportFullDatabaseJSON(silent = false) {
+  // Cadangan harus berisi SELURUH transaksi: tunggu riwayat lengkap termuat dulu
+  if (!isFullTxHistoryReady()) {
+    if (silent) {
+      // Cadangan otomatis: tidak perlu memaksa unduh sekarang; tunggu riwayat lengkap termuat saat kasir santai
+      const hasDestination = (window.desktopAPI && window.desktopAPI.saveBackupFile) || window.backupDirHandle;
+      if (!hasDestination || exportFullDatabaseJSON._waiting) return;
+      exportFullDatabaseJSON._waiting = true;
+      const iv = setInterval(() => {
+        if (!isFullTxHistoryReady()) return;
+        clearInterval(iv);
+        exportFullDatabaseJSON._waiting = false;
+        exportFullDatabaseJSON(true);
+      }, 3000);
+      return;
+    }
+    return runWithFullTxHistory(() => exportFullDatabaseJSON(false));
+  }
   const backupData = {
     app: "Toko Sahil POS",
     version: "3.3",
@@ -2181,7 +2580,8 @@ function exportFullDatabaseJSON(silent = false) {
     }
   };
 
-  const jsonStr = JSON.stringify(backupData, null, 2);
+  // Tanpa spasi/indentasi: file ±35% lebih kecil dan proses simpan jauh lebih cepat (isi data sama persis, tetap bisa dipulihkan)
+  const jsonStr = JSON.stringify(backupData);
   const blob = new Blob([jsonStr], { type: 'application/json' });
   
   // Format nama file sesuai permintaan: database-(nama toko)-DD-MM-YYYY.json
@@ -2262,16 +2662,22 @@ function triggerRealTimeBackupDebounced() {
   if (realTimeBackupDebounceTimer) {
     clearTimeout(realTimeBackupDebounceTimer);
   }
+  // Menyimpan seluruh database (belasan MB) cukup berat, jadi tunggu kasir tenang 20 detik
+  // dan jalankan saat browser sedang menganggur agar tidak terasa saat melayani pembeli.
   realTimeBackupDebounceTimer = setTimeout(() => {
-    try {
-      if (window.backupDirHandle) {
-        // Tulis langsung ke file fisik di folder "backup database" tanpa popup/download bar
-        exportFullDatabaseJSON(true);
+    const run = () => {
+      try {
+        if (window.backupDirHandle) {
+          // Tulis langsung ke file fisik di folder "backup database" tanpa popup/download bar
+          exportFullDatabaseJSON(true);
+        }
+      } catch(err) {
+        console.warn('[Real-Time Backup] Gagal sync ke folder:', err);
       }
-    } catch(err) {
-      console.warn('[Real-Time Backup] Gagal sync ke folder:', err);
-    }
-  }, 2500);
+    };
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run, { timeout: 10000 });
+    else run();
+  }, 20000);
 }
 
 // --- Penyimpanan Permanen Directory Handle via IndexedDB ---
@@ -2911,6 +3317,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Saat kembali online, hanya init Firebase jika fitur cloud diaktifkan
   window.addEventListener('online', () => {
     if (appConfig.enableCloudSync && !firebaseDb) initFirebase();
+    else if (firebaseDb && offlineQueue.length > 0) processOfflineQueue().catch(() => {});
   });
   
   // Event listeners
@@ -4559,6 +4966,18 @@ function switchTab(tabName) {
   }
 
   activeTab = tabName;
+
+  // Tab Transaksi & Pelanggan membutuhkan riwayat lengkap: muat jika belum, lalu gambar ulang
+  if ((tabName === 'transactions' || tabName === 'customers') && !isFullTxHistoryReady()) {
+    ensureFullTxHistory(true).then(() => {
+      if (activeTab !== tabName) return;
+      if (tabName === 'transactions' && typeof renderTransactionsTable === 'function') renderTransactionsTable();
+      if (tabName === 'customers') {
+        if (typeof renderCustomersTable === 'function') renderCustomersTable();
+        if (typeof renderCustomerDebtBook === 'function') renderCustomerDebtBook();
+      }
+    });
+  }
   
   const navTabs = document.querySelector('.nav-tabs');
   if (navTabs) navTabs.classList.remove('sidebar-active');
@@ -4969,6 +5388,10 @@ function focusActiveTabSearch() {
 // --- SINKRONISASI & API ---
 function updateSyncStatus(status, text) {
   syncStatus = status;
+  // Begitu terhubung lagi, kirim transaksi yang tertunda
+  if (status === 'online' && typeof offlineQueue !== 'undefined' && offlineQueue.length > 0 && !isProcessingOfflineQueue) {
+    setTimeout(() => { processOfflineQueue().catch(e => console.warn('[OfflineQueue] Gagal kirim ulang:', e)); }, 1500);
+  }
   const statusEl = document.getElementById('sync-status');
   const textEl = document.getElementById('sync-text');
   if (statusEl && textEl) {
@@ -5020,7 +5443,21 @@ function getLocalISODate(dateStrOrObj = new Date()) {
   return new Date(date.getTime() - offset).toISOString();
 }
 
+// Cache hasil parse tanggal transaksi (string waktu -> 'YYYY-MM-DD'). Fungsi ini dipanggil
+// puluhan ribu kali saat analisis; hasilnya selalu sama untuk string yang sama.
+const __txDateStrCache = new Map();
 function parseTxDateStr(waktu) {
+  if (typeof waktu === 'string' && waktu) {
+    const hit = __txDateStrCache.get(waktu);
+    if (hit !== undefined) return hit;
+    const val = __parseTxDateStrRaw(waktu);
+    if (__txDateStrCache.size > 200000) __txDateStrCache.clear();
+    __txDateStrCache.set(waktu, val);
+    return val;
+  }
+  return __parseTxDateStrRaw(waktu);
+}
+function __parseTxDateStrRaw(waktu) {
   if (!waktu) return '';
   if (typeof waktu === 'string') {
     const match = waktu.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -5070,6 +5507,10 @@ function formatDateTimeIndo(dateInput, includeSeconds = true) {
 }
 
 function getAllAvailableTransactions() {
+  // Jalur cepat: jika tidak ada data tambahan, transaksi utama sudah unik (tidak perlu digabung ulang)
+  const hasWeekly = Array.isArray(weeklyTrendData) && weeklyTrendData.length > 0;
+  const hasAnalytics = Array.isArray(analyticsTransactions) && analyticsTransactions.length > 0;
+  if (!hasWeekly && !hasAnalytics && Array.isArray(transactions)) return transactions;
   const map = new Map();
   if (Array.isArray(weeklyTrendData)) {
     weeklyTrendData.forEach(tx => {
@@ -5150,8 +5591,8 @@ let weeklyTrendData = []; // array gabungan: 6 hari lalu (cloud) + hari ini (lok
 
 // Dipanggil 3 detik setelah app siap — muat 6 hari lalu secara diam-diam untuk grafik tren
 async function loadWeeklyTrendInBackground() {
-  // Seluruh transaksi historis sudah tersimpan di Realtime Database dan termuat di `transactions`
-  weeklyTrendData = [...transactions];
+  // Seluruh transaksi historis sudah termuat di `transactions`, jadi tidak perlu disalin ulang
+  // (menyalin belasan ribu transaksi setiap kali tab Analisis dibuka hanya membuang waktu).
   render7DayChart();
 }
 
@@ -5203,7 +5644,18 @@ async function fetchAndUpdateAnalytics() {
   }
 
   analyticsTransactions = null;
+  if (analyticsPeriodNeedsFullHistory()) {
+    runWithFullTxHistory(() => updateAnalytics());
+    return;
+  }
   updateAnalytics();
+}
+
+// Urutan "Terlaris" / "Terlama tidak laku" di Stok Menipis menghitung dari seluruh riwayat penjualan
+function onStockAlertSortChange() {
+  const mode = document.getElementById('stock-alert-filter-sort')?.value || 'all';
+  if (mode !== 'all') runWithFullTxHistory(() => updateAnalytics());
+  else updateAnalytics();
 }
 
 function getAnalyticsFilteredTxs() {
@@ -5585,7 +6037,12 @@ function updateAnalytics() {
   };
   
   // Metode non-tunai: uang tidak langsung masuk laci (hanya laba bersih dihitung ke stat revenue jika tidak diganti cash)
-  const nonCashMethods = ['QRIS', 'Transfer'];
+  const nonCashMethods = ['QRIS', 'Transfer', 'Debit'];
+  // Non-tunai yang uangnya masuk e-wallet/rekening owner (bukan laci)
+  let nonCashTotal = 0;
+  let nonCashProfit = 0;
+  // Laba dari transaksi yang uangnya TIDAK masuk laci (non-tunai & tabungan tanpa ganti cash)
+  let nonDrawerProfit = 0;
   
   todayTxs.forEach(tx => {
     // Transaksi hutang manual (pinjaman dana) BUKAN penjualan barang dagangan
@@ -5647,6 +6104,8 @@ function updateAnalytics() {
       //    Jika TIDAK dicentang, tidak menambah kas laci tunai toko.
       if (tx.diganti_cash === true) {
         revenue += tx.total;
+      } else {
+        nonDrawerProfit += txNetProfit;
       }
       methodsBreakdown['Tabungan'] = (methodsBreakdown['Tabungan'] || 0) + tx.total;
     } else if (!isNonCash || tx.diganti_cash === true) {
@@ -5657,6 +6116,9 @@ function updateAnalytics() {
       // 4. Non-Tunai biasa (QRIS/Transfer/Debit) yang TIDAK diganti kas:
       // Uang masuk ke rekening bank/e-wallet, BUKAN ke laci fisik kasir (TIDAK menambah Cash Revenue laci).
       methodsBreakdown[metode] = (methodsBreakdown[metode] || 0) + tx.total;
+      nonCashTotal += (Number(tx.total) || 0);
+      nonCashProfit += txNetProfit;
+      nonDrawerProfit += txNetProfit;
     }
   });
   
@@ -5942,12 +6404,25 @@ function updateAnalytics() {
 
   console.log(`💵 [Cash Revenue Breakdown (${filterType})] Total Kas: Rp ${formatRupiah(effectiveCashRevenue)} | Penjualan Kas: Rp ${formatRupiah(revenue)} (dari ${todayTxs.length} tx) | Pelunasan Hutang: Rp ${formatRupiah(totalDebtRepaid)} | Kas Masuk Laci: Rp ${formatRupiah(totalKasMasukLaci)} | Kas Keluar Laci: Rp ${formatRupiah(totalKasKeluarLaci)} | Bayar Sales: Rp ${formatRupiah(totalSalesPaidFromCash)} | Hutang Manual: Rp ${formatRupiah(totalManualDebtFromCash)}`);
 
-  // Total Penjualan HPP / Modal = Penghasilan Tunai dikurangi Laba Bersih
-  const totalPenjualanHpp = Math.max(0, effectiveCashRevenue - netProfit);
+  // Modal di Laci = Penghasilan Tunai (laci) dikurangi laba dari penjualan yang uangnya masuk laci saja.
+  // Laba dari QRIS/Transfer/Debit tidak dikurangkan karena uangnya ada di e-wallet/rekening owner, bukan di laci.
+  const drawerProfit = netProfit - nonDrawerProfit;
+  const totalPenjualanHpp = Math.max(0, effectiveCashRevenue - drawerProfit);
   
   // Update Metrik Hari Ini di UI
   document.getElementById('stat-revenue').textContent = `Rp ${formatRupiah(effectiveCashRevenue)}`;
   document.getElementById('stat-gross-profit').textContent = `Rp ${formatRupiah(totalPenjualanHpp)}`;
+  const ewalletInfoEl = document.getElementById('stat-ewallet-info');
+  if (ewalletInfoEl) {
+    if (nonCashTotal > 0) {
+      const nonCashModal = Math.max(0, nonCashTotal - nonCashProfit);
+      ewalletInfoEl.innerHTML = `Masuk E-wallet/Rekening: <strong>Rp ${formatRupiah(nonCashTotal)}</strong><br><span style="opacity:.8;">Rp ${formatRupiah(nonCashModal)} modal, Rp ${formatRupiah(nonCashProfit)} laba</span>`;
+      ewalletInfoEl.style.display = '';
+    } else {
+      ewalletInfoEl.innerHTML = '';
+      ewalletInfoEl.style.display = 'none';
+    }
+  }
   document.getElementById('stat-net-profit').textContent = `Rp ${formatRupiah(netProfit)}`;
   
   const statDebtEl = document.getElementById('stat-debt');
@@ -6128,7 +6603,7 @@ function updateAnalytics() {
 
   allTxsForStock.forEach(tx => {
     if (!tx || !Array.isArray(tx.items)) return;
-    const txTime = tx.waktu ? new Date(tx.waktu).getTime() : 0;
+    const txTime = tx.waktu ? txTimeMs(tx.waktu) : 0;
     tx.items.forEach(it => {
       const pId = it.id ? String(it.id) : null;
       const pName = it.nama ? String(it.nama).toLowerCase().trim() : '';
@@ -6178,16 +6653,18 @@ function updateAnalytics() {
     if (stockAlerts.length === 0) {
       stockListEl.innerHTML = '<div class="widget-empty">Stok aman terkendali.</div>';
     } else {
-      const frag = document.createDocumentFragment();
       const nowTs = Date.now();
-
-      stockAlerts.forEach(p => {
+      // Render bertahap: 30 item dulu, sisanya lewat tombol "Tampilkan lagi" (ratusan kartu + gambar membuat tab Analisis berat)
+      const STOCK_ALERT_PAGE = 30;
+      const renderStockAlertChunk = (from) => {
+      const frag = document.createDocumentFragment();
+      stockAlerts.slice(from, from + STOCK_ALERT_PAGE).forEach(p => {
         const isHabis = p.stok <= 0;
         const itemEl = document.createElement('div');
         itemEl.className = 'widget-item stock-item';
         
         const iconOrImg = p.gambar 
-          ? `<img src="${p.gambar}" alt="${escapeHtml(p.nama)}" class="stock-item-img" onclick="event.stopPropagation(); openProductImageLightbox('${p.gambar}', '${escapeJsQuotes(p.nama)}')" onerror="this.onerror=null; this.outerHTML='<div class=\\'widget-icon-box bg-white-border\\'><svg viewBox=\\'0 0 24 24\\' class=\\'w-4 h-4 text-muted\\' fill=\\'none\\' stroke=\\'currentColor\\' stroke-width=\\'2\\'><path d=\\'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z\\'/><polyline points=\\'3.27 6.96 12 12.01 20.73 6.96\\'/><line x1=\\'12\\' y1=\\'22.08\\' x2=\\'12\\' y2=\\'12\\'/></svg></div>';">`
+          ? `<img src="${p.gambar}" loading="lazy" decoding="async" alt="${escapeHtml(p.nama)}" class="stock-item-img" onclick="event.stopPropagation(); openProductImageLightbox('${p.gambar}', '${escapeJsQuotes(p.nama)}')" onerror="this.onerror=null; this.outerHTML='<div class=\\'widget-icon-box bg-white-border\\'><svg viewBox=\\'0 0 24 24\\' class=\\'w-4 h-4 text-muted\\' fill=\\'none\\' stroke=\\'currentColor\\' stroke-width=\\'2\\'><path d=\\'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z\\'/><polyline points=\\'3.27 6.96 12 12.01 20.73 6.96\\'/><line x1=\\'12\\' y1=\\'22.08\\' x2=\\'12\\' y2=\\'12\\'/></svg></div>';">`
           : `<div class="widget-icon-box bg-white-border"><svg viewBox="0 0 24 24" class="w-4 h-4 text-muted" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></div>`;
 
         const rackHtml = p.rak 
@@ -6246,7 +6723,21 @@ function updateAnalytics() {
         `;
         frag.appendChild(itemEl);
       });
+      const oldMore = stockListEl.querySelector('.stock-alert-more');
+      if (oldMore) oldMore.remove();
       stockListEl.appendChild(frag);
+      const shown = Math.min(stockAlerts.length, from + STOCK_ALERT_PAGE);
+      if (shown < stockAlerts.length) {
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'btn btn-secondary btn-sm stock-alert-more';
+        moreBtn.style.cssText = 'width:100%; margin-top:0.5rem;';
+        moreBtn.textContent = `Tampilkan ${Math.min(STOCK_ALERT_PAGE, stockAlerts.length - shown)} lagi (sisa ${stockAlerts.length - shown} item)`;
+        moreBtn.onclick = () => renderStockAlertChunk(shown);
+        stockListEl.appendChild(moreBtn);
+      }
+      };
+      renderStockAlertChunk(0);
     }
   }
   
@@ -6361,14 +6852,14 @@ function renderBestSellersTable() {
   }
 
   // Tampilkan maksimal 100 teratas jika tidak ada pencarian spesifik untuk meringankan beban DOM
-  const displayList = (!query && list.length > 100) ? list.slice(0, 100) : list;
+  const displayList = (!query && list.length > 50) ? list.slice(0, 50) : list;
   const frag = document.createDocumentFragment();
 
   displayList.forEach(item => {
     const boxSvg = `<div class="best-seller-box-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></div>`;
     
     const imgThumbnail = (item.gambar && item.gambar.trim() !== '')
-      ? `<img src="${item.gambar}" alt="${escapeHtml(item.nama)}" class="best-seller-img" onclick="event.stopPropagation(); openProductImageLightbox('${item.gambar}', '${escapeJsQuotes(item.nama)}')" onerror="this.outerHTML=\`<div class='best-seller-box-icon'><svg viewBox='0 0 24 24' width='20' height='20' fill='none' stroke='currentColor' stroke-width='2'><path d='M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z'/><polyline points='3.27 6.96 12 12.01 20.73 6.96'/><line x1='12' y1='22.08' x2='12' y2='12'/></svg></div>\`;">`
+      ? `<img src="${item.gambar}" loading="lazy" decoding="async" alt="${escapeHtml(item.nama)}" class="best-seller-img" onclick="event.stopPropagation(); openProductImageLightbox('${item.gambar}', '${escapeJsQuotes(item.nama)}')" onerror="this.outerHTML=\`<div class='best-seller-box-icon'><svg viewBox='0 0 24 24' width='20' height='20' fill='none' stroke='currentColor' stroke-width='2'><path d='M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z'/><polyline points='3.27 6.96 12 12.01 20.73 6.96'/><line x1='12' y1='22.08' x2='12' y2='12'/></svg></div>\`;">`
       : boxSvg;
       
     let rankClass = 'rank-default';
@@ -6800,6 +7291,7 @@ function quickCorrectStock(productId, prefix = 'correct-qty-') {
 
 // --- MODAL DETAIL PEMAKAIAN VOUCHER (ANALISIS) ---
 function openVoucherAnalyticsModal() {
+  if (analyticsPeriodNeedsFullHistory()) return runWithFullTxHistory(() => openVoucherAnalyticsModal());
   const modal = document.getElementById('voucher-analytics-modal');
   if (!modal) return;
 
@@ -7377,6 +7869,16 @@ function printShoppingList() {
 
 // Reuse AudioContext agar bunyi bip instan tanpa overhead inisialisasi ulang
 let sharedAudioCtx = null;
+// Siapkan AudioContext saat interaksi pertama (bukan saat scan pertama) agar bunyi bip pertama tidak membuat scan tersendat
+(function warmUpBeepAudio() {
+  const warm = () => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx && (!sharedAudioCtx || sharedAudioCtx.state === 'closed')) sharedAudioCtx = new AudioCtx();
+    } catch (e) {}
+  };
+  ['pointerdown', 'keydown', 'touchstart'].forEach(evt => document.addEventListener(evt, warm, { once: true, capture: true, passive: true }));
+})();
 
 // Memainkan bunyi bip scanner (Web Audio API Synthesizer - 100% Offline)
 function playBeep() {
@@ -7818,6 +8320,7 @@ function filterProducts() {
   }, 120);
 }
 
+const POS_NAME_COLLATOR = new Intl.Collator('id');
 function executeFilterProducts() {
   const searchInput = document.getElementById('search-input');
   if (!searchInput) return;
@@ -7854,13 +8357,12 @@ function executeFilterProducts() {
            searchVal.includes('bundle') || searchVal.includes('bundling') || searchVal.includes('paket');
   }).map(b => ({ ...b, isBundleItem: true }));
 
-  matchedProds.sort((a, b) => {
-    const aNameMatch = String(a.nama).toLowerCase().includes(searchVal);
-    const bNameMatch = String(b.nama).toLowerCase().includes(searchVal);
-    if (aNameMatch && !bNameMatch) return -1;
-    if (!aNameMatch && bNameMatch) return 1;
-    return String(a.nama).toLowerCase().localeCompare(String(b.nama).toLowerCase(), 'id');
-  });
+  // Urutkan: cocok di nama dulu, lalu abjad. Teks huruf kecil dihitung sekali per produk & Collator dipakai ulang
+  // (localeCompare dengan locale di setiap perbandingan sangat lambat untuk kata yang banyak hasilnya, misal "sabun").
+  matchedProds = matchedProds
+    .map(p => { const n = String(p.nama).toLowerCase(); return [n.includes(searchVal) ? 0 : 1, n, p]; })
+    .sort((a, b) => (a[0] - b[0]) || POS_NAME_COLLATOR.compare(a[1], b[1]))
+    .map(x => x[2]);
 
   // Gabungkan paket bundling di atas/bersama produk
   const combined = [...matchedBundles, ...matchedProds];
@@ -7975,7 +8477,7 @@ function renderFloatingDropdown() {
       : '';
     
     div.innerHTML = `
-      <img src="${imgUrl}" alt="${escapeHtml(p.nama)}" class="floating-item-img" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(p.nama)}')" onerror="handleImageError(this)">
+      <img src="${imgUrl}" loading="lazy" decoding="async" alt="${escapeHtml(p.nama)}" class="floating-item-img" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(p.nama)}')" onerror="handleImageError(this)">
       <div class="floating-item-info">
         <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
           <span class="floating-item-name">${escapeHtml(p.nama)} (${escapeHtml(p.id)})</span>
@@ -8906,7 +9408,7 @@ function checkPromoBanner() {
   promoDeals.forEach((deal, i) => {
     const imgUrl = deal.gambar || '';
     const imgTag = imgUrl
-      ? `<img src="${imgUrl}" class="promo-slide-thumb" alt="${escapeHtml(deal.nama)}" onerror="this.onerror=null; this.parentElement.innerHTML='<span class=\\'promo-slide-thumb-placeholder\\'>🛍️</span>';">`
+      ? `<img src="${imgUrl}" loading="lazy" decoding="async" class="promo-slide-thumb" alt="${escapeHtml(deal.nama)}" onerror="this.onerror=null; this.parentElement.innerHTML='<span class=\\'promo-slide-thumb-placeholder\\'>🛍️</span>';">`
       : `<span class="promo-slide-thumb-placeholder">${deal.type === 'bundle' ? '🎁' : '🏷️'}</span>`;
 
     html += `
@@ -9274,7 +9776,7 @@ function calculateTotal() {
         const localProd = products.find(p => p.id === item.id) || {};
         const imgUrl = item.gambar || localProd.gambar || '';
         const imgTag = imgUrl
-          ? `<img src="${imgUrl}" class="cart-promo-thumb" alt="${escapeHtml(item.nama)}" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(item.nama)}')" onerror="this.style.display='none'">`
+          ? `<img src="${imgUrl}" loading="lazy" decoding="async" class="cart-promo-thumb" alt="${escapeHtml(item.nama)}" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(item.nama)}')" onerror="this.style.display='none'">`
           : '';
         
         // Hanya tampilkan jika ada freeQty aktif (bukan eligible/info)
@@ -11173,6 +11675,7 @@ function printDeliveryNoteForTransaction(tx, items) {
 
 // Bagikan Rekap Penghasilan / Laporan Keuangan ke WhatsApp
 function shareRevenueToWhatsApp() {
+  if (analyticsPeriodNeedsFullHistory()) return runWithFullTxHistory(() => shareRevenueToWhatsApp());
   const filterType = document.getElementById('analytics-filter-type')?.value || 'hari';
   const filteredTxs = getAnalyticsFilteredTxs();
 
@@ -11198,7 +11701,7 @@ function shareRevenueToWhatsApp() {
   let netProfit = 0;
   let grossHpp = 0;
   const methodsBreakdown = { 'Tunai': 0, 'QRIS': 0, 'Debit': 0, 'Transfer': 0 };
-  const nonCashMethods = ['QRIS', 'Transfer'];
+  const nonCashMethods = ['QRIS', 'Transfer', 'Debit'];
 
   filteredTxs.forEach(tx => {
     if (tx.is_manual_debt) return;
@@ -11287,12 +11790,12 @@ function saveOfflineQueue() {
   localStorage.setItem('kasir_offline_queue', JSON.stringify(offlineQueue));
 }
 
-let isProcessingOfflineQueue = false;
 
 async function processOfflineQueue() {
   if (offlineQueue.length === 0 || !firebaseDb) return;
   if (isProcessingOfflineQueue) return;
   isProcessingOfflineQueue = true;
+  try {
   
   updateSyncStatus('syncing', `Mengirim ${offlineQueue.length} antrean...`);
   
@@ -11311,7 +11814,9 @@ async function processOfflineQueue() {
   
   offlineQueue.splice(0, successCount);
   saveOfflineQueue();
-  isProcessingOfflineQueue = false;
+  } finally {
+    isProcessingOfflineQueue = false;
+  }
   
   if (offlineQueue.length === 0) {
     updateSyncStatus('online', 'Database Terhubung');
@@ -11388,7 +11893,7 @@ function renderKulakFloatingDropdown() {
       : '';
 
     div.innerHTML = `
-      <img src="${imgUrl}" alt="${escapeHtml(p.nama)}" class="floating-item-img" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(p.nama)}')" onerror="handleImageError(this)">
+      <img src="${imgUrl}" loading="lazy" decoding="async" alt="${escapeHtml(p.nama)}" class="floating-item-img" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(p.nama)}')" onerror="handleImageError(this)">
       <div class="floating-item-info">
         <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
           <span class="floating-item-name">${escapeHtml(p.nama)} (${escapeHtml(p.id)})</span>
@@ -12199,7 +12704,7 @@ function renderProductsTable(highlightProductId = null) {
         <input type="checkbox" class="product-select-checkbox" data-id="${escapeHtml(p.id)}" onclick="toggleProductSelection('${escapeJsAttr(p.id)}', this)" ${selectedProductIds.has(p.id) ? 'checked' : ''} style="cursor: pointer; transform: scale(1.15);">
       </td>
       <td>
-        <img src="${imgUrl}" alt="${escapeHtml(p.nama)}" class="prod-table-img" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(p.nama)}')" onerror="handleImageError(this)">
+        <img src="${imgUrl}" loading="lazy" decoding="async" alt="${escapeHtml(p.nama)}" class="prod-table-img" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(p.nama)}')" onerror="handleImageError(this)">
       </td>
       <td><strong>${escapeHtml(p.id)}</strong></td>
       <td>${nameDisplay}</td>
@@ -13556,7 +14061,8 @@ function canAccessTab(tabName) {
 }
 
 // Cek hak akses aksi spesifik (Hapus transaksi, edit harga, dll)
-async function canPerformAction(actionKey) {
+// Sinkron: dipakai langsung di if (...) oleh banyak fungsi, jadi tidak boleh async
+function canPerformAction(actionKey) {
   if (!isStaffLoginEnabled) return true;
   if (currentUserRole === 'owner') return true;
   const staff = staffAccounts.find(s => s.name === activeCashier);
@@ -14727,9 +15233,11 @@ function renderTransactionsTable() {
   const paymentFilter = document.getElementById('tx-filter-payment')?.value || 'Semua';
   
   // Urutkan transaksi dari yang terbaru ke terlama
-  const sortedTxs = [...transactions].sort((a, b) => {
-    return parseTxDate(b.waktu).getTime() - parseTxDate(a.waktu).getTime();
-  });
+  // (waktu di-parse sekali per transaksi, bukan di setiap perbandingan)
+  const sortedTxs = transactions
+    .map(tx => [txTimeMs(tx.waktu), tx])
+    .sort((a, b) => b[0] - a[0])
+    .map(pair => pair[1]);
   
   const startDateEl = document.getElementById('tx-filter-start-date');
   const endDateEl = document.getElementById('tx-filter-end-date');
@@ -14740,7 +15248,10 @@ function renderTransactionsTable() {
   let startLimit = startDateVal ? new Date(startDateVal + "T00:00:00") : null;
   let endLimit = endDateVal ? new Date(endDateVal + "T23:59:59") : null;
   
+  const txTodayStr = getLocalISODate(new Date()).slice(0, 10);
   const filteredTxs = sortedTxs.filter(tx => {
+    // Teks pencarian (termasuk format tanggal lokal yang mahal) hanya dibuat jika ada kata kunci
+    if (searchVal) {
     const itemsList = Array.isArray(tx.items)
       ? tx.items
       : (tx.items && typeof tx.items === 'object' ? Object.values(tx.items) : null);
@@ -14760,6 +15271,7 @@ function renderTransactionsTable() {
                           customerName.includes(searchVal);
                           
     if (!matchesSearch) return false;
+    }
     
     // Filter status pembayaran
     if (statusFilter === 'Lunas' && tx.status_pembayaran === 'Bon') return false;
@@ -14780,13 +15292,13 @@ function renderTransactionsTable() {
     // Jika pengguna mengisi tanggal Dari / s.d, gunakan rentang tersebut.
     // Jika filter tanggal tidak diisi dan tidak sedang mencari keyword ID/nama, default tampilkan transaksi HARI INI saja.
     if (startLimit || endLimit) {
-      if (startLimit && txDate < startLimit) return false;
-      if (endLimit && txDate > endLimit) return false;
+      const txDateForRange = parseTxDate(tx.waktu);
+      if (startLimit && txDateForRange < startLimit) return false;
+      if (endLimit && txDateForRange > endLimit) return false;
     } else if (searchVal === '') {
       // Default: Hanya tampilkan transaksi hari ini
-      const todayStr = getLocalISODate(new Date()).slice(0, 10);
       const txDayStr = parseTxDateStr(tx.waktu);
-      if (txDayStr !== todayStr) return false;
+      if (txDayStr !== txTodayStr) return false;
     }
     
     return true;
@@ -15989,7 +16501,7 @@ function renderEditTxFloatingDropdown() {
     }
     
     div.innerHTML = `
-      <img src="${imgUrl}" alt="${escapeHtml(p.nama)}" class="floating-item-img" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(p.nama)}')" onerror="handleImageError(this)">
+      <img src="${imgUrl}" loading="lazy" decoding="async" alt="${escapeHtml(p.nama)}" class="floating-item-img" onclick="event.stopPropagation(); openProductImageLightbox('${imgUrl}', '${escapeJsQuotes(p.nama)}')" onerror="handleImageError(this)">
       <div class="floating-item-info">
         <span class="floating-item-name">${escapeHtml(p.nama)} (${escapeHtml(p.id)})</span>
         <div class="floating-item-meta" style="flex-wrap: wrap; gap: 0.2rem; align-items: center;">
@@ -16652,6 +17164,7 @@ async function syncTransactionsToCloud() {
 
 
 function exportTransactionsToCSV() {
+  if (!isFullTxHistoryReady()) return runWithFullTxHistory(() => exportTransactionsToCSV());
   const searchVal = document.getElementById('transaction-list-search').value.toLowerCase().trim();
   const startDateVal = document.getElementById('tx-filter-start-date').value;
   const endDateVal = document.getElementById('tx-filter-end-date').value;
@@ -16723,6 +17236,7 @@ function exportTransactionsToCSV() {
 }
 
 function printDailyReport() {
+  if (analyticsPeriodNeedsFullHistory()) return runWithFullTxHistory(() => printDailyReport());
   const storeNameEl = document.getElementById('print-rep-store-name');
   const storeAddrEl = document.getElementById('print-rep-store-address');
   if (storeNameEl) storeNameEl.textContent = (receiptSettings && receiptSettings.name) || 'TOKO KASIR';
@@ -16778,7 +17292,7 @@ function printDailyReport() {
     'Debit': { count: 0, total: 0 },
     'Transfer': { count: 0, total: 0 }
   };
-  const nonCashMethods = ['QRIS', 'Transfer'];
+  const nonCashMethods = ['QRIS', 'Transfer', 'Debit'];
   
   const sellCounts = {};
   const sellRevenue = {};
@@ -24821,7 +25335,7 @@ function renderDeliveryFloatingDropdown() {
       : '';
 
     div.innerHTML = `
-      <img src="${imgUrl}" alt="${escapeHtml(p.nama)}" class="floating-item-img" onerror="handleImageError(this)">
+      <img src="${imgUrl}" loading="lazy" decoding="async" alt="${escapeHtml(p.nama)}" class="floating-item-img" onerror="handleImageError(this)">
       <div class="floating-item-info">
         <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
           <span class="floating-item-name">${escapeHtml(p.nama)} (${escapeHtml(p.id)})</span>
@@ -26156,7 +26670,7 @@ function resetReturnFilters() {
   renderSalesReturnsTable();
 }
 
-async function getFilteredSalesReturnsList() {
+function getFilteredSalesReturnsList() {
   const start = document.getElementById('filter-return-date-start')?.value;
   const end = document.getElementById('filter-return-date-end')?.value;
 
@@ -28625,6 +29139,7 @@ async function deleteCustomerDebt(txId) {
 
 // 5. Cetak Laporan Rekapitulasi Piutang & Hutang Member (Super Lengkap: Rincian Barang, Pembayaran, Pelunasan)
 function printCustomerDebtReport() {
+  if (!isFullTxHistoryReady()) return runWithFullTxHistory(() => printCustomerDebtReport());
   const dateStart = document.getElementById('filter-debt-date-start')?.value || '';
   const dateEnd = document.getElementById('filter-debt-date-end')?.value || '';
   const now = new Date();
@@ -30592,6 +31107,7 @@ function calculateProfitLossData() {
 }
 
 function openProfitLossModal() {
+  if (analyticsPeriodNeedsFullHistory()) return runWithFullTxHistory(() => openProfitLossModal());
   const modal = document.getElementById('profit-loss-modal');
   if (!modal) return;
 
@@ -33090,6 +33606,7 @@ function exportVoucherClaimReportToJPG() {
 // PRATINJAU & DOWNLOAD DOKUMEN CETAK LAPORAN VOUCHER LENGKAP (+ SIMPAN JPG)
 // ==========================================================================
 function openVoucherFullReportPreview() {
+  if (analyticsPeriodNeedsFullHistory()) return runWithFullTxHistory(() => openVoucherFullReportPreview());
   if (!customVouchers || customVouchers.length === 0) {
     alert('Belum ada data program voucher yang dibuat.');
     return;

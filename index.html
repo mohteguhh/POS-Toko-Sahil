@@ -60,7 +60,7 @@
   <script src="lib/lucide.js"></script>
   
   <!-- HTML5 QR Code Library for Camera Scanning (Local Offline-First) -->
-  <script src="lib/html5-qrcode.min.js" type="text/javascript"></script>
+  <script src="lib/html5-qrcode.min.js" type="text/javascript" defer></script>
   <script src="lib/JsBarcode.all.min.js"></script>
   
   <!-- Firebase Compatibility SDK (Local Offline-First) -->
@@ -68,8 +68,9 @@
   <script src="lib/firebase-database-compat.js"></script>
 
   <!-- SheetJS (xlsx) for Excel Upload & Download (Local Offline-First) -->
-  <script src="lib/xlsx.full.min.js"></script>
-  <script src="lib/html2canvas.min.js"></script>
+  <!-- defer: pustaka besar ini baru dipakai saat ekspor/impor/kamera, jadi tidak perlu menahan aplikasi saat dibuka -->
+  <script src="lib/xlsx.full.min.js" defer></script>
+  <script src="lib/html2canvas.min.js" defer></script>
 
   <!-- PWA Meta & Manifest -->
   <meta name="theme-color" content="#ea580c">
@@ -401,17 +402,18 @@
                 </div>
               </div>
               <p class="fin-card-desc">Berdasarkan semua transaksi tunai lunas.</p>
+              <p class="fin-card-desc" id="stat-ewallet-info" style="display:none; margin-top:0.35rem; font-size:0.78rem; color:#7c3aed;"></p>
             </div>
           </div>
 
-          <!-- Card 2: Total Sales -->
+          <!-- Card 2: Modal di Laci -->
           <div class="fin-card bg-purple">
             <div class="fin-card-top">
-              <span class="fin-card-title">Total Sales</span>
+              <span class="fin-card-title">Modal di Laci</span>
               <i data-lucide="trending-up" class="fin-card-top-icon"></i>
             </div>
             <div class="fin-card-white-box">
-              <span class="fin-card-label">TOTAL PENJUALAN HARI INI</span>
+              <span class="fin-card-label">MODAL DI LACI</span>
               <div class="fin-card-main-content">
                 <div class="fin-card-val-group">
                   <h3 class="fin-card-val" id="stat-gross-profit">Rp 0</h3>
@@ -431,7 +433,7 @@
                   </svg>
                 </div>
               </div>
-              <p class="fin-card-desc">Penghasilan dikurangi total laba kotor.</p>
+              <p class="fin-card-desc">Uang laci dikurangi laba penjualan tunai.</p>
             </div>
           </div>
 
@@ -543,7 +545,7 @@
                   <!-- Filter Urutan Stok Menipis -->
                   <div style="display: inline-flex; align-items: center; gap: 0.25rem; background: var(--bg-surface-elevated, #f8fafc); border: 1.5px solid var(--border-color, #e2e8f0); border-radius: 8px; padding: 0.15rem 0.45rem;">
                     <i data-lucide="filter" style="width: 13px; height: 13px; color: var(--text-muted, #64748b);"></i>
-                    <select id="stock-alert-filter-sort" onchange="updateAnalytics()" style="border: none; background: transparent; font-size: 0.78rem; font-weight: 700; color: var(--text-main); outline: none; cursor: pointer; padding: 0.15rem 0;">
+                    <select id="stock-alert-filter-sort" onchange="onStockAlertSortChange()" style="border: none; background: transparent; font-size: 0.78rem; font-weight: 700; color: var(--text-main); outline: none; cursor: pointer; padding: 0.15rem 0;">
                       <option value="all">Urutan: Sisa Stok (Default)</option>
                       <option value="terlaris">🔥 Produk Terlaris</option>
                       <option value="terlama_tidak_laku">⏳ Terlama Tidak Laku (Dead Stock)</option>
@@ -7444,7 +7446,7 @@
     </div>
   </div>
 
-  <script src="app.js?v=6.5"></script>
+  <script src="app.js?v=6.6"></script>
 
   <!-- MODAL: DAFTAR DETAIL STATUS KLAIM VOUCHER SPESIFIK -->
   <div class="modal-overlay" id="voucher-claim-detail-modal" style="display: none; z-index: 100060;">
