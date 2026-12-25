@@ -1,6 +1,6 @@
 {
-  "version": "1.0.6",
-  "releaseName": "v1.0.6",
-  "releasedAt": "2026-11-10",
-  "description": "Perbaikan auto-merge sinkronisasi offline-to-cloud saat perpanjangan lisensi, penambahan peringatan masa aktif H-7, serta filter tanggal & keterangan detail pelunasan tempo sales."
+  "version": "1.2.1",
+  "releaseName": "v1.2.1",
+  "releasedAt": "2026-12-25",
+  "description": "Kasir jauh lebih cepat: penjualan & perubahan stok tidak lagi membuat aplikasi tersendat, aplikasi dibuka lebih cepat (riwayat transaksi dimuat bertahap), kartu Modal di Laci & info E-wallet di Analisis, pembayaran Debit tidak dihitung sebagai uang laci, keamanan patch bertanda tangan digital, serta perbaikan bug keranjang jeda dan antrean offline."
 }
