@@ -986,15 +986,9 @@
             }
           });
 
-          // Listener live transactions
-          firebaseDb.ref(`stores/${storeCode}/transactions`).on('value', snap => {
-            const val = snap.val();
-            if (val) {
-              transactionsData = Object.values(val);
-              localStorage.setItem('kasir_transactions', JSON.stringify(transactionsData));
-              if (portalCustomerId) renderDashboard();
-            }
-          });
+          // Transaksi: pakai salinan lokal milik aplikasi kasir (IndexedDB) + yang terbaru saja dari cloud,
+          // supaya membuka portal tidak mengunduh seluruh riwayat transaksi toko.
+          startPortalTransactions(storeCode);
 
           // Listener live custom vouchers
           firebaseDb.ref(`stores/${storeCode}/customVouchers`).on('value', snap => {
@@ -1025,6 +1019,64 @@
       } catch (err) {
         console.warn('Firebase init error di portal:', err);
       }
+    }
+
+    // Baca salinan transaksi yang disimpan aplikasi kasir di perangkat ini (null jika belum ada)
+    function readLocalTxMirror(lic) {
+      return new Promise(resolve => {
+        const timer = setTimeout(() => resolve(null), 6000);
+        const done = v => { clearTimeout(timer); resolve(v); };
+        try {
+          const r = indexedDB.open('kasir_hemat_db');
+          let fresh = false;
+          r.onupgradeneeded = () => { fresh = true; r.transaction.abort(); };
+          r.onerror = () => done(null);
+          r.onsuccess = () => {
+            const db = r.result;
+            if (fresh || !db.objectStoreNames.contains('t')) { db.close(); return done(null); }
+            const tx = db.transaction(['t', 'meta'], 'readonly');
+            const m = tx.objectStore('meta').get(lic);
+            const range = IDBKeyRange.bound([lic], [lic, []]);
+            const k = tx.objectStore('t').getAllKeys(range), v = tx.objectStore('t').getAll(range);
+            tx.oncomplete = () => {
+              db.close();
+              const meta = m.result;
+              if (!meta || !meta.tReady || !meta.tSeen || Date.now() - meta.tSeen > 30 * 86400000) return done(null);
+              const map = new Map(); k.result.forEach((key, i) => map.set(key[1], v.result[i]));
+              done({ map, seen: meta.tSeen });
+            };
+            tx.onerror = () => { db.close(); done(null); };
+          };
+        } catch (e) { done(null); }
+      });
+    }
+
+    async function startPortalTransactions(storeCode) {
+      const ref = firebaseDb.ref(`stores/${storeCode}/transactions`);
+      const mirror = await readLocalTxMirror(storeCode);
+      let timer = null;
+      const show = list => {
+        transactionsData = list;
+        clearTimeout(timer);
+        timer = setTimeout(() => { if (portalCustomerId) renderDashboard(); }, 100);
+      };
+      if (!mirror) {
+        // Perangkat ini belum punya salinan: cara lama
+        ref.on('value', snap => { const val = snap.val(); if (val) show(Object.values(val)); });
+        return;
+      }
+      const map = mirror.map;
+      const onSet = snap => { if (snap.val()) { map.set(snap.key, snap.val()); show(Array.from(map.values())); } };
+      const onGone = snap => ref.child(snap.key).once('value').then(s => { if (s.exists()) map.set(snap.key, s.val()); else map.delete(snap.key); show(Array.from(map.values())); }).catch(() => {});
+      show(Array.from(map.values()));
+      const recent = ref.orderByChild('waktu').startAt(new Date(mirror.seen - 86400000).toISOString());
+      const unpaid = ref.orderByChild('sisa_piutang').startAt(1);
+      [recent, unpaid].forEach(q => { q.on('child_added', onSet); q.on('child_changed', onSet); q.on('child_removed', onGone); });
+      // Bon lama yang sudah lunas/dihapus sejak salinan terakhir: cek ulang satu per satu
+      unpaid.once('value').then(snap => {
+        const open = snap.val() || {};
+        map.forEach((t, id) => { if (Number(t && t.sisa_piutang) > 0 && !open[id]) onGone({ key: id }); });
+      }).catch(() => {});
     }
 
     function saveCustomersLocalAndCloud(cust) {

@@ -835,6 +835,18 @@ async function initFirebase() {
 
     console.log('✅ Firebase Realtime Database berhasil diinisialisasi.');
 
+    // Muat perubahan yang belum sempat terkirim (bisa dari berhari-hari offline) dan tampilkan transaksinya
+    if (currentLicenseKey && currentLicenseKey !== 'DEFAULT') {
+      const unsent = await Hemat.prepare(firebaseDb, getStorePath().slice('stores/'.length), () => products);
+      const known = new Set(transactions.map(t => t && t.id));
+      const extra = unsent.filter(t => t && t.id && !known.has(t.id) && !recentlyDeletedTxIds.has(t.id));
+      if (extra.length > 0) {
+        transactions = transactions.concat(extra).sort((a, b) => txTimeMs(b.waktu) - txTimeMs(a.waktu));
+        if (activeTab === 'transactions' && typeof renderTransactionsTable === 'function') renderTransactionsTable();
+        if (typeof updateAnalytics === 'function') updateAnalytics();
+      }
+    }
+
     // CEK VALIDITAS LISENSI LANGGANAN BULANAN (Rp 50.000 / Bulan)
     const isLicenseValid = await checkSubscriptionLicense();
     if (!isLicenseValid) {
@@ -861,6 +873,7 @@ async function initFirebase() {
       return false;
     }
 
+    await Hemat.sendPending();
     setupDatabaseListeners();
     updateSyncStatus('online', 'Database Terhubung');
     return true;
@@ -1370,12 +1383,795 @@ function parseTxDate(waktu) {
   return isNaN(d.getTime()) ? new Date() : d;
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// MODE HEMAT KUOTA (Hemat)
+// Dulu: setiap aplikasi dibuka, seluruh produk + seluruh riwayat transaksi diunduh ulang (puluhan MB).
+// Sekarang: tiap perangkat menyimpan salinan data cloud di IndexedDB, dan setiap penulisan ke cloud
+// disertai "catatan perubahan" kecil di stores/<toko>/sync/<hari>/... Perangkat lain cukup membaca
+// catatan itu lalu mengambil data yang berubah saja. Data asli & strukturnya di cloud tidak berubah,
+// jadi perangkat dengan versi lama tetap bisa dipakai bersamaan.
+//   sync/<YYYYMMDD>/p/<idProduk>/<dev>    = waktu server (produk diubah/dihapus -> ambil ulang)
+//   sync/<YYYYMMDD>/p/<idProduk>/<dev>_s  = {t, k: kuota_diskon} (hanya stok -> cukup ambil angka stoknya)
+//   sync/<YYYYMMDD>/t/<idTransaksi>/<dev> = waktu server
+//   sync/<YYYYMMDD>/x/<p|t>/<dev>         = waktu server (perubahan massal -> muat ulang semua)
+//   syncv/receipt                         = versi pengaturan struk (berisi gambar, besar)
+// ═══════════════════════════════════════════════════════════════════════════════
+const Hemat = (() => {
+  const DAY = 86400000;
+  const KEEP_DAYS = 35;              // umur catatan perubahan di cloud
+  const MAX_AWAY_DAYS = 30;          // lebih lama dari ini tidak dibuka -> unduh lengkap sekali
+  const SEEN_MARGIN = 2 * 60000;
+  const TX_MARGIN = 15 * 60000;
+  const BULK_LIMIT = 1000;
+  const DEV = Array.from({ length: 5 }, () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)]).join('');
+  const orig = {};
+  let S = null;                      // sesi aktif
+  let gen = 0;
+  let pendingWrites = 0;
+  let idb = null;
+  let idbQueue = Promise.resolve();
+
+  // ── IndexedDB ──
+  const openIdb = () => idb ? Promise.resolve(idb) : new Promise((res, rej) => {
+    if (typeof indexedDB === 'undefined') return rej(new Error('IndexedDB tidak tersedia'));
+    const r = indexedDB.open('kasir_hemat_db', 1);
+    r.onupgradeneeded = () => { ['p', 't', 'meta'].forEach(n => r.result.createObjectStore(n)); };
+    r.onsuccess = () => { idb = r.result; idb.onversionchange = () => { idb.close(); idb = null; }; idb.onclose = () => { idb = null; }; res(idb); };
+    r.onerror = () => rej(r.error);
+    r.onblocked = () => rej(new Error('IndexedDB terblokir'));
+  });
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('IndexedDB timeout')), ms))]);
+  // Semua operasi berurutan. Kegagalan tulis menandai salinan rusak agar diunduh ulang di pembukaan berikutnya.
+  const io = (stores, mode, fn) => {
+    const run = async () => {
+      const db = await openIdb();
+      return new Promise((res, rej) => {
+        const tx = db.transaction(stores, mode);
+        let out;
+        tx.oncomplete = () => res(out && out.__req ? out.__req.result : out);
+        tx.onerror = tx.onabort = () => rej(tx.error || new Error('IndexedDB gagal'));
+        out = fn(tx);
+      });
+    };
+    const p = idbQueue.then(run);
+    idbQueue = p.catch(() => {});
+    return p;
+  };
+  const range = (lic) => IDBKeyRange.bound([lic], [lic, []]);
+  const broken = (kind, e) => {
+    console.warn('⚠️ [Hemat] salinan lokal bermasalah, akan diunduh ulang:', e && e.message);
+    if (S) { S.meta[kind === 'p' ? 'pReady' : 'tReady'] = false; saveMeta(S); }
+  };
+  const mPut = (s, kind, id, val) => io([kind], 'readwrite', tx => { tx.objectStore(kind).put(val, [s.lic, id]); }).catch(e => broken(kind, e));
+  const mDel = (s, kind, id) => io([kind], 'readwrite', tx => { tx.objectStore(kind).delete([s.lic, id]); }).catch(e => broken(kind, e));
+  const mPatch = (s, kind, id, patch) => io([kind], 'readwrite', tx => {
+    const st = tx.objectStore(kind); const r = st.get([s.lic, id]);
+    r.onsuccess = () => { if (r.result) st.put(applyPatch(r.result, patch), [s.lic, id]); };
+  }).catch(e => broken(kind, e));
+  const mReplace = (s, kind, map) => io([kind], 'readwrite', tx => {
+    const st = tx.objectStore(kind); st.delete(range(s.lic));
+    map.forEach((v, k) => st.put(v, [s.lic, k]));
+  });
+  const mLoad = async (s, kind) => {
+    const keys = await io([kind], 'readonly', tx => ({ __req: tx.objectStore(kind).getAllKeys(range(s.lic)) }));
+    const vals = await io([kind], 'readonly', tx => ({ __req: tx.objectStore(kind).getAll(range(s.lic)) }));
+    if (keys.length !== vals.length) throw new Error('salinan tidak konsisten');
+    const m = new Map(); keys.forEach((k, i) => m.set(k[1], vals[i]));
+    return m;
+  };
+  const mKeys = async (s, kind) => (await io([kind], 'readonly', tx => ({ __req: tx.objectStore(kind).getAllKeys(range(s.lic)) }))).map(k => k[1]);
+  const saveMeta = (s) => { const copy = { ...s.meta }; return io(['meta'], 'readwrite', tx => { tx.objectStore('meta').put(copy, s.lic); }).catch(() => {}); };
+  const applyPatch = (o, patch) => {
+    const r = { ...o };
+    Object.keys(patch).forEach(k => { if (patch[k] === null || patch[k] === undefined) delete r[k]; else r[k] = patch[k]; });
+    return r;
+  };
+
+  // ── KOTAK KELUAR (penyimpanan offline permanen) ──────────────────────────────────────
+  // Setiap perubahan yang belum dikonfirmasi cloud disimpan di IndexedDB tanpa batas jumlah, jadi tetap ada
+  // walau aplikasi ditutup berhari-hari tanpa internet. Stok dikirim sebagai SELISIH (mis. -3), bukan angka jadi,
+  // sehingga penjualan perangkat lain selama offline tidak tertimpa. Tanda sync/<hari>/o/<op> mencegah kirim ganda.
+  const DEV2 = 'q' + DEV;            // penanda catatan dari kotak keluar (dibaca juga oleh perangkat ini)
+  let O = null, obDb = null, obQueue = Promise.resolve(), opSeq = 0;
+  const openOb = () => obDb ? Promise.resolve(obDb) : new Promise((res, rej) => {
+    if (typeof indexedDB === 'undefined') return rej(new Error('IndexedDB tidak tersedia'));
+    const r = indexedDB.open('kasir_outbox_db', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('ops', { keyPath: 'n', autoIncrement: true });
+    r.onsuccess = () => { obDb = r.result; obDb.onclose = () => { obDb = null; }; res(obDb); };
+    r.onerror = () => rej(r.error);
+  });
+  const ob = (mode, fn) => {
+    const p = obQueue.then(openOb).then(db => new Promise((res, rej) => {
+      const tx = db.transaction('ops', mode); const q = fn(tx.objectStore('ops'));
+      tx.oncomplete = () => res(q && q.result); tx.onerror = tx.onabort = () => rej(tx.error || new Error('gagal menyimpan'));
+    }));
+    obQueue = p.catch(() => {}); return p;
+  };
+  const saveOp = (op) => ob('readwrite', st => { const c = { ...op }; if (c.n === undefined) delete c.n; return st.put(c); }).then(n => { op.n = n; });
+  const dropOp = (o, op) => { o.ops.delete(op.id); o.inflight.delete(op.id); return obQueue.then(() => op.n === undefined ? null : ob('readwrite', st => st.delete(op.n))).catch(() => {}); };
+  const waiting = (o) => Array.from(o.ops.values()).filter(op => !o.inflight.has(op.id) && !op.bad);
+
+  // Ubah penulisan menjadi catatan kotak keluar: stok -> selisih terhadap angka yang terakhir tampil
+  function makeOp(o, updates) {
+    const op = { id: DEV + (++opSeq).toString(36), lic: o.lic, at: Date.now(), set: {}, inc: {} };
+    const stock = (id, path, val) => {
+      if (typeof val === 'number' && typeof o.shown.get(id) === 'number') op.inc[id] = (op.inc[id] || 0) + val - o.shown.get(id);
+      else op.set[path] = val === undefined ? null : val;
+      o.shown.set(id, val);
+    };
+    Object.keys(updates).forEach(raw => {
+      const path = raw.replace(/^\/+|\/+$/g, ''); const val = clone(updates[raw]);
+      const m = /^stores\/[^/]+\/products\/([^/]+)(?:\/(.+))?$/.exec(path);
+      if (!m) { op.set[path] = val; return; }
+      const id = m[1];
+      if (m[2] === 'stok') return stock(id, path, val);
+      if (m[2]) { op.set[path] = val; return; }
+      if (val === null || !o.shown.has(id)) { op.set[path] = val; if (val === null) o.shown.delete(id); else o.shown.set(id, val.stok); return; }
+      (o.keys.get(id) || []).forEach(k => { if (!(k in val)) op.set[path + '/' + k] = null; }); // kolom yang dikosongkan
+      o.keys.set(id, Object.keys(val));
+      Object.keys(val).forEach(k => { if (k === 'stok') stock(id, path + '/stok', val.stok); else op.set[path + '/' + k] = val[k]; });
+    });
+    Object.keys(op.inc).forEach(k => { op.inc[k] = Math.round(op.inc[k] * 1e6) / 1e6; if (!op.inc[k]) delete op.inc[k]; });
+    return op;
+  }
+  const pendingInc = (o) => { const m = new Map(); waiting(o).forEach(op => Object.keys(op.inc).forEach(id => m.set(id, (m.get(id) || 0) + op.inc[id]))); return m; };
+  const showPending = (o) => setTimeout(() => {
+    if (O !== o || typeof updateSyncStatus !== 'function') return;
+    const n = waiting(o).length;
+    if (n > 0) updateSyncStatus('offline', `Offline (${n} perubahan aman tersimpan, menunggu dikirim)`);
+  }, 60);
+
+  // Simpan ke kotak keluar. Promise selesai setelah benar-benar sampai di cloud (sama seperti perilaku Firebase).
+  function enqueue(o, updates) {
+    const op = makeOp(o, updates); o.ops.set(op.id, op);
+    const done = new Promise((res, rej) => o.waiters.set(op.id, { res, rej }));
+    saveOp(op).catch(e => console.error('❌ [Offline] gagal menyimpan ke kotak keluar:', e && e.message));
+    showPending(o); scheduleFlush(o, 300);
+    return done;
+  }
+  function scheduleFlush(o, ms) {
+    if (O !== o || !o.connected || !o.ready || o.timer) return;
+    o.timer = setTimeout(() => { o.timer = null; flush(o); }, ms);
+  }
+  const settle = (o, op, err) => { const w = o.waiters.get(op.id); o.waiters.delete(op.id); if (w) { if (err) w.rej(err); else w.res(); } };
+
+  // Gabungkan beberapa catatan jadi satu kiriman, selama jalurnya tidak saling bertabrakan
+  function buildBatch(o, list) {
+    const abs = {}, inc = {}, prefixes = new Set(), used = [];
+    const P = (id) => `stores/${o.lic}/products/${id}`;
+    for (const op of list) {
+      const sets = Object.keys(op.set), incs = Object.keys(op.inc);
+      const clash = (p, isInc) => {
+        if (prefixes.has(p)) return true;
+        if (isInc ? p in abs : p in inc) return true;
+        const a = p.split('/'); for (let i = 3; i < a.length; i++) { const q = a.slice(0, i).join('/'); if (q in abs) return true; }
+        return false;
+      };
+      if (used.length && (used.length >= 50 || sets.some(p => clash(p, false)) || incs.some(id => clash(P(id) + '/stok', true)))) break;
+      const add = p => { const a = p.split('/'); for (let i = 1; i < a.length; i++) prefixes.add(a.slice(0, i).join('/')); };
+      sets.forEach(p => { abs[p] = op.set[p]; add(p); });
+      incs.forEach(id => { const p = P(id) + '/stok'; inc[p] = (inc[p] || 0) + op.inc[id]; add(p); });
+      used.push(op);
+    }
+    return { abs, inc, used };
+  }
+
+  async function flush(o) {
+    if (o.flushing) return o.flushing;
+    o.flushing = (async () => {
+      let single = false, sent = 0;
+      while (O === o && o.connected && o.ready) {
+        if (o.inflight.size > 0) { setTimeout(() => scheduleFlush(o, 1000), 0); break; }
+        const list = waiting(o); if (list.length === 0) break;
+        // Transaksi yang sudah dihapus kasir sebelum sempat terkirim: tidak perlu dikirim, stoknya pun tidak dikurangi
+        const voided = list.filter(op => !op.sent && Object.keys(op.set).some(p => {
+          const m = /\/transactions\/([^/]+)$/.exec(p);
+          return m && op.set[p] !== null && typeof recentlyDeletedTxIds !== 'undefined' && recentlyDeletedTxIds.has(m[1]) && !list.some(x => x !== op && x.set[p] === null);
+        }));
+        if (voided.length) { for (const op of voided) { await dropOp(o, op); settle(o, op); } continue; }
+        // Pernah dikirim tapi belum sempat dikonfirmasi: cek dulu tandanya agar tidak terhitung dua kali
+        const doubt = list.slice(0, 50).filter(op => op.sent);
+        if (doubt.length) {
+          const seen = await Promise.all(doubt.map(op => o.db.ref(`stores/${o.lic}/sync/${op.sent}/o/${op.id}`).once('value').then(x => x.exists())));
+          if (O !== o) return;
+          for (let i = 0; i < doubt.length; i++) { if (seen[i]) { await dropOp(o, doubt[i]); settle(o, doubt[i]); } else doubt[i].sent = null; }
+          continue;
+        }
+        const { abs, inc, used } = buildBatch(o, single ? list.slice(0, 1) : list);
+        const day = dayKey(now());
+        const full = { ...abs }; Object.keys(inc).forEach(p => { full[p] = firebase.database.ServerValue.increment(inc[p]); });
+        const ann = annotate(full, DEV2); if (ann) Object.assign(full, stamp(ann.marks, day));
+        used.forEach(op => { full[`stores/${o.lic}/sync/${day}/o/${op.id}`] = 1; op.sent = day; });
+        if (S && ann && ann.effects.some(e => e.kind === 'r')) S.receiptOwnUntil = Date.now() + 8000;
+        await Promise.all(used.map(saveOp));
+        if (O !== o) return;
+        try {
+          await trackSend(Object.keys(inc).map(p => p.split('/')[3]), orig.update.call(o.db.ref('/'), full));
+          for (const op of used) { await dropOp(o, op); settle(o, op); } sent += used.length; single = false;
+        } catch (e) {
+          used.forEach(op => { op.sent = null; });
+          if (/permission/i.test(String(e && (e.code || e.message)))) { console.warn('[Offline] cloud menolak, catatan tetap disimpan'); await Promise.all(used.map(saveOp)); break; }
+          if (used.length > 1) { single = true; continue; }
+          used[0].bad = true; await saveOp(used[0]); settle(o, used[0], e); single = false; // satu catatan rusak tidak menghambat yang lain
+          console.error('❌ [Offline] catatan tidak bisa dikirim, tetap disimpan:', e.message);
+        }
+      }
+      if (sent > 0) console.log(`✅ [Offline] ${sent} perubahan tertunda terkirim ke cloud`);
+      if (O === o && sent > 0 && waiting(o).length === 0 && o.connected && typeof updateSyncStatus === 'function') updateSyncStatus('online', 'Database Terhubung');
+      else if (O === o) showPending(o);
+    })().catch(e => console.warn('[Offline] pengiriman ditunda:', e.message)).finally(() => { o.flushing = null; });
+    return o.flushing;
+  }
+
+  // Dipanggil sebelum cek lisensi, jadi tetap berjalan walau internet mati sejak aplikasi dibuka
+  async function prepare(db, lic, localProducts) {
+    if (O) { clearTimeout(O.timer); O.off(); O = null; }
+    pendingWrites = 0;
+    if (!install()) return [];
+    const o = { db, lic, ops: new Map(), inflight: new Set(), waiters: new Map(), shown: new Map(), keys: new Map(), connected: false, ready: false, timer: null, flushing: null, off: () => {} };
+    let rows;
+    try { rows = await withTimeout(ob('readonly', st => st.getAll()), 6000); }
+    catch (e) { console.warn('[Offline] kotak keluar tidak tersedia di perangkat ini:', e.message); return []; }
+    rows.filter(r => r.lic === lic).forEach(r => o.ops.set(r.id, r));
+    (localProducts() || []).forEach(p => { if (p && p.id !== undefined) { o.shown.set(String(p.id), p.stok); o.keys.set(String(p.id), Object.keys(p)); } });
+    const c = db.ref('.info/connected');
+    const on = x => { o.connected = !!x.val(); if (o.connected) scheduleFlush(o, 500); };
+    c.on('value', on); const iv = setInterval(() => { if (waiting(o).length) scheduleFlush(o, 0); }, 30000);
+    o.off = () => { c.off('value', on); clearInterval(iv); };
+    O = o;
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
+    const txs = new Map();
+    o.ops.forEach(op => Object.keys(op.set).forEach(p => { const m = /\/transactions\/([^/]+)$/.exec(p); if (m) { if (op.set[p]) txs.set(m[1], op.set[p]); else txs.delete(m[1]); } }));
+    if (o.ops.size) { console.log(`📮 [Offline] ${o.ops.size} perubahan menunggu dikirim`); showPending(o); }
+    return Array.from(txs.values());
+  }
+
+  // ── Waktu & jalur ──
+  const now = () => Date.now() + (S ? S.offset : 0);
+  const dayKey = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
+  const TS = () => firebase.database.ServerValue.TIMESTAMP;
+  const clone = (v) => (v === undefined || v === null) ? null : JSON.parse(JSON.stringify(v));
+
+  // Tambahkan catatan perubahan ke sebuah penulisan. Mengembalikan null jika tidak menyangkut produk/transaksi/struk.
+  function annotate(updates, dev = DEV) {
+    const effects = []; const marks = {}; const count = {};
+    Object.keys(updates).forEach(raw => {
+      const path = raw.replace(/^\/+|\/+$/g, '');
+      const m = /^stores\/([^/]+)\/(products|transactions|settings\/receipt)(?:\/([^/]+))?(?:\/(.+))?$/.exec(path);
+      if (!m) return;
+      const [, store, node, id, rest] = m; const val = updates[raw];
+      const base = `stores/${store}/`;
+      if (node === 'settings/receipt') { marks[base + 'syncv/receipt'] = 'T'; effects.push({ store, kind: 'r' }); return; }
+      const kind = node === 'products' ? 'p' : 't';
+      const D = base + 'sync/@/';
+      if (!id) { marks[`${D}x/${kind}/${dev}`] = 'T'; effects.push({ store, kind, all: true }); return; }
+      const c = count[base + kind] = count[base + kind] || new Set(); c.add(id);
+      if (!rest) { marks[`${D}${kind}/${id}/${dev}`] = 'T'; effects.push({ store, kind, id, val: clone(val) }); return; }
+      if (kind === 'p' && (rest === 'stok' || (rest === 'kuota_diskon' && (val === null || typeof val !== 'object')))) {
+        marks[`${D}p/${id}/${dev}_s/t`] = 'T';
+if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined ? null : val;
+      } else marks[`${D}${kind}/${id}/${dev}`] = 'T';
+      if (kind === 'p' && rest === 'stok') { effects.push({ store, kind, id, stock: true, patch: { stok: clone(val) } }); return; }
+      effects.push(rest.includes('/') ? { store, kind, id, refetch: true } : { store, kind, id, patch: { [rest]: clone(val) } });
+    });
+    if (effects.length === 0) return null;
+    // Perubahan massal (impor/unggah semua): satu tanda saja, bukan ribuan
+    Object.keys(count).forEach(k => {
+      if (count[k].size <= BULK_LIMIT) return;
+      const kind = k.slice(-1), base = k.slice(0, -1);
+      Object.keys(marks).forEach(p => { if (p.startsWith(`${base}sync/@/${kind}/`)) delete marks[p]; });
+      marks[`${base}sync/@/x/${kind}/${dev}`] = 'T';
+    });
+    return { effects, marks };
+  }
+  const stamp = (marks, day) => { const o = {}; Object.keys(marks).forEach(p => { o[p.replace('/sync/@/', `/sync/${day}/`)] = marks[p] === 'T' ? TS() : marks[p]; }); return o; };
+
+  function applyEffects(effects, toMemory) {
+    const s = S; if (!s) return;
+    effects.forEach(e => {
+      if (e.store !== s.lic) return;
+      if (e.kind === 'r') { if (!toMemory) s.receiptOwnUntil = Date.now() + 8000; return; }
+      const init = e.kind === 'p' ? s.pInit : s.tInit;
+      if (toMemory) {
+        if (!init || e.all || e.refetch) return;
+        if (e.patch) { if (init.has(e.id)) init.set(e.id, applyPatch(init.get(e.id), e.patch)); }
+        else if (e.val === null) init.delete(e.id); else init.set(e.id, clone(e.val));
+        return;
+      }
+      if (e.kind === 'p' ? !s.pActive : !s.tActive) return;
+      if (e.all) { reloadAll(s, e.kind); return; }
+      if (e.refetch) { fetchOne(s, e.kind, e.id); return; }
+      if (e.stock) { fetchStock(s, e.id); return; }
+      if (e.patch) mPatch(s, e.kind, e.id, e.patch);
+      else if (e.val === null) mDel(s, e.kind, e.id);
+      else mPut(s, e.kind, e.id, e.val);
+    });
+  }
+
+  function write(root, updates, ann) {
+    const o = O;
+    if (o && (!o.connected || waiting(o).length > 0)) return enqueue(o, updates);
+    const day = dayKey(now());
+    applyEffects(ann.effects, true);
+    pendingWrites++;
+    let op = null, extra = {};
+    if (o) { // simpan dulu sampai cloud mengonfirmasi, untuk berjaga-jaga aplikasi tertutup di tengah jalan
+      op = makeOp(o, updates); op.sent = day; o.ops.set(op.id, op); o.inflight.add(op.id);
+      extra[`stores/${o.lic}/sync/${day}/o/${op.id}`] = 1; saveOp(op).catch(() => {});
+    }
+    // Stok dikirim sebagai selisih: dua kasir yang menjual barang sama bersamaan tidak saling menimpa
+    const send = { ...updates };
+    if (op) Object.keys(updates).forEach(p => {
+      const m = /^\/?stores\/[^/]+\/products\/([^/]+)\/stok$/.exec(p);
+      if (m && typeof updates[p] === 'number' && !(`stores/${o.lic}/products/${m[1]}/stok` in op.set)) send[p] = firebase.database.ServerValue.increment(op.inc[m[1]] || 0);
+    });
+    // Simpan barang (edit/kulakan): kirim per kolom dan stoknya sebagai selisih, agar penjualan yang terjadi
+    // di komputer lain pada saat yang sama tidak hilang. Perubahan massal tetap dikirim utuh.
+    const wholeRe = /^\/?(stores\/[^/]+\/products\/([^/]+))\/?$/;
+    const whole = op ? Object.keys(updates).filter(p => wholeRe.test(p) && !(wholeRe.exec(p)[1] in op.set)) : [];
+    if (whole.length <= 200) whole.forEach(p => {
+      const [, base, id] = wholeRe.exec(p); delete send[p];
+      Object.keys(op.set).forEach(k => { if (k.startsWith(base + '/')) send[k] = op.set[k]; });
+      if (op.inc[id]) send[base + '/stok'] = firebase.database.ServerValue.increment(op.inc[id]);
+      ann.effects.push({ store: o.lic, kind: 'p', id, stock: true, patch: {} });
+    });
+    const ids = op ? Object.keys(op.inc) : [];
+    return trackSend(ids, orig.update.call(root, { ...send, ...stamp(ann.marks, day), ...extra })).then(r => {
+      if (O === o) pendingWrites--;
+      if (op) dropOp(o, op);
+      applyEffects(ann.effects, false);
+      // Penulisan tertunda (offline) baru sampai di hari lain: ulangi catatannya di hari ini
+      const today = dayKey(now());
+      if (today !== day) {
+        const dayMarks = {}; Object.keys(ann.marks).forEach(p => { if (p.includes('/sync/@/')) dayMarks[p] = ann.marks[p]; });
+        orig.update.call(root, stamp(dayMarks, today)).catch(() => {});
+      }
+      return r;
+    }, err => {
+      if (O === o) pendingWrites--;
+      if (op) { // ditolak cloud (mis. lisensi habis): penjualan tetap disimpan, perubahan lain dibatalkan seperti semula
+        if (Object.keys(op.set).some(p => p.includes('/transactions/') && op.set[p])) { o.inflight.delete(op.id); op.sent = null; saveOp(op).catch(() => {}); showPending(o); }
+        else dropOp(o, op);
+      } if (ann.effects.some(e => e.kind === 'r') && S) S.receiptOwnUntil = 0; throw err; });
+  }
+
+  // Semua penulisan lewat Reference.set/update/remove otomatis diberi catatan, tanpa mengubah kode pemanggil
+  function install() {
+    if (orig.update || typeof firebase === 'undefined' || !firebase.database || !firebase.database.Reference) return !!orig.update;
+    const P = firebase.database.Reference.prototype;
+    ['set', 'update', 'remove'].forEach(k => { orig[k] = P[k]; });
+    const pathOf = (ref) => decodeURIComponent(new URL(ref.toString()).pathname).replace(/^\/+|\/+$/g, '');
+    const wrap = (name, toUpdates) => function (...args) {
+      let ann = null, updates = null, plain = false;
+      try {
+        const extra = name === 'remove' ? args[0] : args[1];
+        if (typeof extra !== 'function') { updates = toUpdates(pathOf(this), args[0]); ann = updates && annotate(updates); plain = !!updates; }
+      } catch (e) { ann = null; }
+      if (!ann) {
+        const o = O;
+        if (plain && o && !o.connected && Object.keys(updates).length && Object.keys(updates).every(p => p.startsWith(`stores/${o.lic}/`)) && !JSON.stringify(updates).includes('".sv"')) return enqueue(o, updates);
+        return orig[name].apply(this, args);
+      }
+      return write(this.root, updates, ann);
+    };
+    P.set = wrap('set', (p, v) => p ? { [p]: v } : null);
+    P.remove = wrap('remove', (p) => p ? { [p]: null } : null);
+    P.update = wrap('update', (p, v) => { const o = {}; Object.keys(v || {}).forEach(k => { o[(p ? p + '/' : '') + k.replace(/^\/+/, '')] = v[k]; }); return o; });
+    return true;
+  }
+
+  // ── Membaca perubahan ──
+  const nodeOf = (kind) => kind === 'p' ? 'products' : 'transactions';
+  const refOf = (s, sub) => s.db.ref(`stores/${s.lic}/${sub}`);
+  const alive = (s) => S === s;
+
+  // Ambil satu data terbaru dari cloud, simpan, lalu teruskan ke aplikasi
+  async function fetchOne(s, kind, id, sink) {
+    s.busy++;
+    try {
+      const val = kind === 'p' ? await readSettled(s, id, `products/${id}`) : (await refOf(s, `transactions/${id}`).once('value')).val();
+      if (!alive(s)) return;
+      if (val && typeof val === 'object') mPut(s, kind, id, clone(val)); else mDel(s, kind, id);
+      if (sink) sink(id, val); else if (kind === 'p') s.cb.onProd(id, val); else s.cb.onTx(id, val);
+    } catch (e) {
+      s.failed = true; // jangan majukan penanda waktu; akan diulang saat aplikasi dibuka lagi
+      console.warn('[Hemat] gagal mengambil', kind, id, e.message);
+    } finally { s.busy--; }
+  }
+  async function fetchMany(s, kind, ids, sink) {
+    for (let i = 0; i < ids.length && alive(s); i += 50) await Promise.all(ids.slice(i, i + 50).map(id => fetchOne(s, kind, id, sink)));
+  }
+
+  // Ambil angka stok saja (belasan byte), bukan seluruh data produk
+  async function fetchStock(s, id, sink) {
+    if (!sink) { // beberapa pemicu untuk barang yang sama cukup satu pembacaan
+      if (s.stockQ.has(id)) return;
+      s.stockQ.add(id); await new Promise(r => setTimeout(r, 60));
+      while (alive(s) && sending.has(id)) await new Promise(r => setTimeout(r, 80));
+      s.stockQ.delete(id); if (!alive(s)) return;
+    }
+    s.busy++;
+    try {
+      const v = await readSettled(s, id, `products/${id}/stok`);
+      if (!alive(s)) return;
+      if (typeof v !== 'number') { await fetchOne(s, 'p', id, sink ? (i, val) => sink(i, val, true) : undefined); return; }
+      mPatch(s, 'p', id, { stok: v });
+      if (sink) sink(id, v); else s.cb.onProdPatch(id, { stok: v });
+    } catch (e) { s.failed = true; console.warn('[Hemat] gagal mengambil stok', id, e.message); }
+    finally { s.busy--; }
+  }
+
+  // Selama selisih stok sendiri masih dikirim, Firebase memberi angka sementara yang belum tentu benar.
+  // Jadi baca stok hanya saat tidak ada kiriman untuk barang itu, dan ulangi jika ada penjualan di tengah pembacaan.
+  const sending = new Map(), wseq = new Map();
+  const trackSend = (ids, promise) => {
+    ids.forEach(id => { sending.set(id, (sending.get(id) || 0) + 1); wseq.set(id, (wseq.get(id) || 0) + 1); });
+    const end = () => ids.forEach(id => { const n = sending.get(id) - 1; if (n > 0) sending.set(id, n); else sending.delete(id); });
+    promise.then(end, end); return promise;
+  };
+  async function readSettled(s, id, path) {
+    for (;;) {
+      while (alive(s) && sending.has(id)) await new Promise(r => setTimeout(r, 80));
+      if (!alive(s)) return undefined;
+      const n = wseq.get(id);
+      const v = (await refOf(s, path).once('value')).val();
+      if (!sending.has(id) && wseq.get(id) === n) return v;
+    }
+  }
+  // Untuk pembacaan seluruh produk: barang yang sedang dijual memakai angka di layar, lalu diperbarui setelah terkirim
+  async function readAllProducts(s) {
+    const n = new Map(wseq), busy = new Set(sending.keys());
+    const val = (await refOf(s, 'products').once('value')).val() || {};
+    wseq.forEach((c, id) => { if (c !== n.get(id)) busy.add(id); });
+    busy.forEach(id => { if (val[id]) { const v = O && O.shown.get(id); if (typeof v === 'number') val[id].stok = v; setTimeout(() => { if (alive(s) && s.pActive) fetchStock(s, id); }, 3000); } });
+    return val;
+  }
+
+  // Dari catatan satu produk: perlu diambil ulang, atau cukup perbarui stok?
+  function readProdMark(s, node, since) {
+    let full = false, last = null;
+    Object.keys(node || {}).forEach(k => {
+      const v = node[k];
+      if (k.endsWith('_s')) { if (v && (!last || v.t > last.v.t)) last = { k, v }; }
+      else if (k !== DEV && v >= since) full = true;
+    });
+    if (full) return { full: true };
+    if (!last || last.k === DEV + '_s' || !(last.v.t >= since)) return null;
+    const patch = {};
+    // kuota bisa berasal dari catatan perangkat lain yang lebih lama
+    let kq = null; Object.keys(node).forEach(k => { const v = node[k]; if (k.endsWith('_s') && v && v.k !== undefined && (!kq || v.t > kq.t)) kq = v; });
+    if (kq) patch.kuota_diskon = kq.k;
+    return { patch, key: last.k + ':' + last.v.t };
+  }
+
+  function attachDay(s, kind, day) {
+    const id = kind + day; if (s.days.has(id)) return s.days.get(id);
+    const ref = refOf(s, `sync/${day}/${kind}`), xref = refOf(s, `sync/${day}/x/${kind}`);
+    const onMark = snap => {
+      const node = snap.val(); if (!node || typeof node !== 'object') return;
+      if (kind === 't') s.markedTx.add(snap.key);
+      if (s.live[kind]) handleLive(s, kind, snap.key, node);
+      else {
+        const m = s.initMarks[kind]; const list = m.get(snap.key) || {}; list[day] = node; m.set(snap.key, list);
+      }
+    };
+    const onX = snap => {
+      if (snap.key === DEV || !(snap.val() >= s.since[kind])) return;
+      if (s.live[kind]) reloadAll(s, kind); else s.initReload[kind] = true;
+    };
+    const err = e => { s.failed = true; console.warn('[Hemat] catatan perubahan tidak terbaca:', e.message); };
+    ref.on('child_added', onMark, err); ref.on('child_changed', onMark);
+    xref.on('child_added', onX, err); xref.on('child_changed', onX);
+    s.offs.push(() => { ref.off('child_added', onMark); ref.off('child_changed', onMark); xref.off('child_added', onX); xref.off('child_changed', onX); });
+    const p = Promise.all([ref.once('value'), xref.once('value')]);
+    s.days.set(id, p); return p;
+  }
+  function attachDays(s, kind, fromMs) {
+    const jobs = []; const end = dayKey(now() + DAY);
+    for (let t = fromMs; ; t += DAY) { const d = dayKey(t); jobs.push(attachDay(s, kind, d)); if (d >= end) break; }
+    return Promise.all(jobs);
+  }
+
+  function handleLive(s, kind, id, node) {
+    const since = s.since[kind];
+    if (kind === 'p') {
+      const seen = s.seenMarks.get(id) || {};
+      const fresh = {}; Object.keys(node).forEach(k => { const t = JSON.stringify(node[k]); if (seen[k] !== t) fresh[k] = true; seen[k] = t; });
+      s.seenMarks.set(id, seen);
+      if (Object.keys(fresh).some(k => !k.endsWith('_s') && k !== DEV && node[k] >= since)) { fetchOne(s, 'p', id); return; }
+      if (!Object.keys(fresh).some(k => k.endsWith('_s') && k !== DEV + '_s')) return;
+      const r = readProdMark(s, Object.fromEntries(Object.entries(node).filter(([k]) => k.endsWith('_s'))), since);
+      if (r && r.patch) { if ('kuota_diskon' in r.patch) { mPatch(s, 'p', id, r.patch); s.cb.onProdPatch(id, r.patch); } fetchStock(s, id); }
+      return;
+    }
+    if (!Object.keys(node).some(k => k !== DEV && node[k] >= since && s.seenMarks.get('t/' + id + k) !== node[k])) return;
+    Object.keys(node).forEach(k => s.seenMarks.set('t/' + id + k, node[k]));
+    // Transaksi baru sudah dikirim lengkap oleh pantauan transaksi terbaru; tidak perlu diambil lagi
+    setTimeout(() => { if (alive(s) && !s.liveIds.has(id)) fetchOne(s, 't', id); }, 1500);
+  }
+
+  async function reloadAll(s, kind) {
+    if (s.reloading[kind]) { s.reloading[kind] = 2; return; }
+    s.reloading[kind] = 1; s.busy++;
+    try {
+      const t0 = now();
+      const val = kind === 'p' ? await readAllProducts(s) : (await refOf(s, 'transactions').once('value')).val() || {};
+      if (!alive(s)) return;
+      const map = new Map(); Object.keys(val).forEach(k => { if (val[k] && typeof val[k] === 'object') map.set(k, val[k]); });
+      await mReplace(s, kind, map);
+      s.meta[kind + 'Ready'] = true; s.meta[kind + 'FullAt'] = t0; await saveMeta(s);
+      if (!alive(s)) return;
+      if (kind === 'p') s.cb.resetProds(Array.from(map.values())); else s.cb.resetTx(map);
+    } catch (e) { s.failed = true; console.warn('[Hemat] gagal memuat ulang:', e.message); }
+    finally { s.busy--; const again = s.reloading[kind] === 2; s.reloading[kind] = 0; if (again && alive(s)) reloadAll(s, kind); }
+  }
+
+  // ── Produk ──
+  async function startProducts(s) {
+    const due = !s.meta.pReady || !s.meta.pSeen || now() - s.meta.pSeen > MAX_AWAY_DAYS * DAY || now() - (s.meta.pFullAt || 0) > ttl(s);
+    let map = null;
+    if (!due) { try { map = await mLoad(s, 'p'); if (map.size === 0) map = null; } catch (e) { map = null; } }
+    if (!alive(s)) return;
+    const t0 = now();
+    s.since.p = (map ? s.meta.pSeen : t0) - SEEN_MARGIN;
+    s.pInit = map || new Map();
+    await attachDays(s, 'p', s.since.p);
+    if (!alive(s)) return;
+    if (!map || s.initReload.p) {
+      const val = await readAllProducts(s);
+      if (!alive(s)) return;
+      map = new Map(); Object.keys(val).forEach(k => { if (val[k] && typeof val[k] === 'object') map.set(k, val[k]); });
+      s.pInit = map;
+      await mReplace(s, 'p', map); s.meta.pReady = true; s.meta.pFullAt = t0;
+    } else {
+      const ids = [], stockIds = [];
+      s.initMarks.p.forEach((days, id) => {
+        const merged = {}; Object.keys(days).sort().forEach(d => Object.keys(days[d]).forEach(k => { merged[k] = k.endsWith('_s') ? { ...(merged[k] || {}), ...days[d][k] } : days[d][k]; }));
+        const r = readProdMark(s, merged, s.since.p);
+        if (!r) return;
+        if (r.full || !map.has(id)) ids.push(id);
+        else { map.set(id, applyPatch(map.get(id), r.patch)); mPatch(s, 'p', id, r.patch); stockIds.push(id); }
+      });
+      for (let i = 0; i < stockIds.length && alive(s); i += 50) await Promise.all(stockIds.slice(i, i + 50).map(id => fetchStock(s, id, (k, v, whole) => {
+        if (!whole) map.set(k, { ...map.get(k), stok: v }); else if (v && typeof v === 'object') map.set(k, v); else map.delete(k);
+      })));
+      await fetchMany(s, 'p', ids, (id, val) => { if (val && typeof val === 'object') map.set(id, val); else map.delete(id); });
+    }
+    if (!alive(s)) return;
+    // Catatan yang masuk selama proses di atas diproses ulang sebagai perubahan langsung
+    const late = s.initMarks.p; s.pActive = true; s.live.p = true;
+    const list = Array.from(map.values()).map(clone); s.pInit = null;
+    s.cb.resetProds(list.length > 0 ? list : null); // null = toko baru, produk masih kosong
+    late.forEach((days, id) => Object.keys(days).forEach(d => handleLive(s, 'p', id, days[d])));
+    s.initMarks.p = new Map();
+    s.meta.pSeen = Math.max(s.meta.pSeen || 0, t0); await saveMeta(s);
+    console.log(`📦 [Hemat] produk siap: ${list.length}`);
+  }
+
+  // ── Transaksi ──
+  const txReady = (s) => s.meta.tReady && s.meta.tSeen && now() - s.meta.tSeen < MAX_AWAY_DAYS * DAY;
+
+  function watchRecentTx(s, cutoffMs, withBon) {
+    const ref = refOf(s, 'transactions');
+    const mk = (q) => {
+      const ids = new Set();
+      const onSet = snap => {
+        const val = snap.val(); if (!val || typeof val !== 'object') return;
+        const isNew = !s.liveIds.has(snap.key) && !(s.tInit && s.tInit.has(snap.key));
+        ids.add(snap.key); s.liveIds.add(snap.key);
+        if (s.tInit) { s.tInit.set(snap.key, val); }
+        else s.cb.onTx(snap.key, val);
+        mPut(s, 't', snap.key, clone(val));
+        if (isNew) checkLegacyTx(s, snap.key, val);
+      };
+      const onGone = snap => { ids.delete(snap.key); s.liveIds.delete(snap.key); fetchOne(s, 't', snap.key, s.tInit ? ((id, v) => { if (v) s.tInit && s.tInit.set(id, v); else s.tInit && s.tInit.delete(id); }) : undefined); };
+      q.on('child_added', onSet, e => { s.failed = true; console.error('❌ RTDB Transactions Error:', e.message); });
+      q.on('child_changed', onSet); q.on('child_removed', onGone);
+      return { ready: q.once('value'), ids, off: () => { q.off('child_added', onSet); q.off('child_changed', onSet); q.off('child_removed', onGone); } };
+    };
+    const list = [mk(ref.orderByChild('waktu').startAt(new Date(cutoffMs).toISOString()))];
+    if (withBon) list.push(mk(ref.orderByChild('sisa_piutang').startAt(1)));
+    return { ready: Promise.all(list.map(l => l.ready)), ids: list.map(l => l.ids), off: () => list.forEach(l => l.off()) };
+  }
+
+  // Penjualan dari perangkat versi lama tidak punya catatan perubahan: ambil stok barangnya langsung
+  function checkLegacyTx(s, id, tx) {
+    const day = dayKey(Date.parse(tx.waktu) || 0);
+    if (!s.days.has('t' + day)) return;
+    setTimeout(() => {
+      if (!alive(s) || s.markedTx.has(id)) return;
+      s.meta.legacyAt = now();
+      (Array.isArray(tx.items) ? tx.items : []).forEach(it => {
+        if (!it) return;
+        (it.isBundle && Array.isArray(it.bundleItems) ? it.bundleItems.map(b => b.productId) : [it.id]).forEach(pid => { if (pid) s.legacyProds.add(String(pid)); });
+      });
+      if (!s.legacyTimer) s.legacyTimer = setTimeout(() => {
+        s.legacyTimer = null; const ids = Array.from(s.legacyProds); s.legacyProds.clear();
+        if (!alive(s) || !s.pActive) return;
+        if (ids.length > BULK_LIMIT) reloadAll(s, 'p'); else fetchMany(s, 'p', ids);
+      }, 1500);
+    }, 5000);
+  }
+
+  async function startTx(s, seedMap, seedAt) {
+    let map = seedMap;
+    if (!map) map = await mLoad(s, 't');
+    if (!alive(s)) return;
+    const t0 = now();
+    const seen = seedMap ? seedAt : s.meta.tSeen;
+    s.since.t = seen - SEEN_MARGIN;
+    s.tInit = map;
+    const noIndex = Date.now() < Number(localStorage.getItem('kasir_tx_noindex_until') || 0);
+    const jobs = [attachDays(s, 't', s.since.t)];
+    if (!noIndex) { s.txWatch = watchRecentTx(s, seen - (legacy(s) ? DAY : TX_MARGIN), legacy(s)); jobs.push(s.txWatch.ready); s.txWatchAt = Date.now(); }
+    await Promise.all(jobs);
+    if (!alive(s)) return;
+    if (seedMap) { await mReplace(s, 't', map); s.meta.tReady = true; s.meta.tFullAt = seedAt; }
+    const gone = [];
+    if (s.initReload.t) {
+      const val = (await refOf(s, 'transactions').once('value')).val() || {};
+      if (!alive(s)) return;
+      map.forEach((v, k) => { if (!val[k]) gone.push(k); });
+      map = new Map(); Object.keys(val).forEach(k => { if (val[k] && typeof val[k] === 'object') map.set(k, val[k]); });
+      s.tInit = map; await mReplace(s, 't', map); s.meta.tFullAt = t0;
+    } else {
+      const ids = [];
+      s.initMarks.t.forEach((days, id) => {
+        const isNew = Object.values(days).some(n => Object.keys(n).some(k => n[k] >= s.since.t));
+        if (isNew && !s.liveIds.has(id)) ids.push(id);
+      });
+      await fetchMany(s, 't', ids, (id, val) => { if (val && typeof val === 'object') map.set(id, val); else { map.delete(id); gone.push(id); } });
+    }
+    if (!alive(s)) return;
+    const late = s.initMarks.t; s.tActive = true; s.live.t = true; s.tInit = null;
+    late.forEach((days, id) => Object.keys(days).forEach(d => Object.keys(days[d]).forEach(k => s.seenMarks.set('t/' + id + k, days[d][k]))));
+    s.initMarks.t = new Map();
+    s.meta.tSeen = Math.max(s.meta.tSeen || 0, t0); await saveMeta(s);
+    if (!alive(s)) return;
+    s.cb.initTx(Array.from(map.values()).map(v => ({ ...v })), gone);
+    console.log(`🧾 [Hemat] transaksi siap: ${map.size}`);
+  }
+
+  // Geser jendela pantauan ke depan supaya sambung ulang internet tidak mengunduh transaksi seharian
+  function rollTxWatch(s) {
+    if (!s.tActive || !s.txWatch || legacy(s) || Date.now() - s.txWatchAt < 3600000 || !s.connectedAt) return;
+    const old = s.txWatch; s.txWatchAt = Date.now();
+    const next = watchRecentTx(s, now() - TX_MARGIN, false);
+    next.ready.then(() => { if (!alive(s)) { next.off(); return; } old.off(); s.txWatch = next; s.liveIds = new Set(next.ids[0]); }).catch(() => next.off());
+  }
+
+  // Pemeriksaan berkala: bandingkan daftar ID saja (kecil), ambil yang kurang & buang yang sudah dihapus
+  async function verifyTx(s) {
+    s.busy++;
+    try {
+      const mine = await mKeys(s, 't');
+      const u = new URL(s.db.app.options.databaseURL);
+      u.pathname = `/stores/${encodeURIComponent(s.lic)}/transactions.json`; u.searchParams.set('shallow', 'true');
+      const r = await fetch(u.toString()); if (!r.ok || !alive(s)) return;
+      const cloud = new Set(Object.keys((await r.json()) || {})); const have = new Set(mine);
+      const missing = Array.from(cloud).filter(k => !have.has(k));
+      if (missing.length > 3000) { reloadAll(s, 't'); return; }
+      mine.forEach(k => { if (!cloud.has(k)) { mDel(s, 't', k); s.cb.onTx(k, null); } });
+      await fetchMany(s, 't', missing);
+      s.meta.tFullAt = now();
+    } catch (e) { console.warn('[Hemat] pemeriksaan transaksi dilewati:', e.message); }
+    finally { s.busy--; }
+  }
+
+  // Selama masih mungkin ada perangkat versi lama: periksa lengkap tiap hari. Setelah itu cukup tiap minggu.
+  const legacy = (s) => now() < (s.meta.installedAt || 0) + 14 * DAY || now() < (s.meta.legacyAt || 0) + 14 * DAY;
+  const ttl = (s) => legacy(s) ? DAY : 7 * DAY;
+
+  // ── Pengaturan struk (berisi gambar) ──
+  function watchReceipt(s, cb) {
+    const KEY = 'kasir_hemat_receipt_ver'; let timer = null;
+    const ref = refOf(s, 'syncv/receipt'), data = refOf(s, 'settings/receipt');
+    const save = (v) => { try { localStorage.setItem(KEY, JSON.stringify({ lic: s.lic, v, at: Date.now() })); } catch (e) {} };
+    const check = async (v) => {
+      if (!alive(s)) return;
+      let c = null; try { c = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+      if (Date.now() < s.receiptOwnUntil) { save(v); return; }
+      if (v && c && c.lic === s.lic && c.v === v && Date.now() - c.at < ttl(s) && localStorage.getItem('kasir_receipt_settings')) return;
+      const snap = await data.once('value'); if (!alive(s)) return;
+      cb(snap);
+      if (v) { save(v); return; }
+      s.receiptOwnUntil = Date.now() + 8000;
+      orig.set.call(ref, TS()).catch(() => {});
+    };
+    const on = snap => { const v = snap.val(); clearTimeout(timer); timer = setTimeout(() => check(v).catch(() => {}), s.receiptStarted ? 1500 : 0); s.receiptStarted = true; };
+    s.recheckReceipt = () => ref.once('value').then(x => check(x.val())).catch(() => {});
+    ref.on('value', on, e => { console.warn('[Hemat] struk:', e.message); data.once('value').then(cb).catch(() => {}); });
+    s.offs.push(() => { clearTimeout(timer); ref.off('value', on); });
+  }
+
+  // ── Denyut: catat sampai kapan perangkat ini sudah sinkron ──
+  async function tick(s) {
+    if (!alive(s)) return;
+    if (s.connectedAt && Date.now() - s.connectedAt > 20000 && !s.failed && s.busy === 0 && pendingWrites === 0) {
+      const t = now();
+      await idbQueue;
+      if (!alive(s) || !s.connectedAt || s.busy || pendingWrites) return;
+      if (s.pActive) s.meta.pSeen = t;
+      if (s.tActive) s.meta.tSeen = t;
+      await saveMeta(s);
+    }
+    if (!s.connectedAt) return;
+    ['p', 't'].forEach(k => { if (s.live[k]) attachDays(s, k, now()).catch(() => {}); });
+    rollTxWatch(s);
+    const idle = typeof lastUserInputAt === 'undefined' || Date.now() - lastUserInputAt > 15000;
+    if (idle && !s.busy) {
+      if (s.pActive && now() - (s.meta.pFullAt || 0) > ttl(s)) reloadAll(s, 'p');
+      else if (s.tActive && now() - (s.meta.tFullAt || 0) > ttl(s)) verifyTx(s);
+    }
+    if (idle && now() - (s.meta.prunedAt || 0) > DAY) {
+      s.meta.prunedAt = now(); saveMeta(s);
+      const o = {}; for (let i = KEEP_DAYS + 1; i <= KEEP_DAYS + 40; i++) o[`stores/${s.lic}/sync/${dayKey(now() - i * DAY)}`] = null;
+      orig.update.call(s.db.ref('/'), o).catch(() => {});
+    }
+  }
+
+  return {
+    install,
+    dev: DEV,
+    prepare,
+    // Lisensi sudah dipastikan aktif: kirim yang tertunda SEBELUM data cloud dimuat, agar stok langsung benar
+    async sendPending() { const o = O; if (!o) return; o.ready = true; if (waiting(o).length) await Promise.race([flush(o), new Promise(r => setTimeout(r, 60000))]); },
+    canQueue: () => !!O,
+    queue: (updates) => O ? enqueue(O, updates) : Promise.reject(new Error('Kotak keluar tidak tersedia')),
+    pendingCount: () => O ? waiting(O).length : 0,
+    isPendingTx: (id) => !!O && Array.from(O.ops.values()).some(op => Object.keys(op.set).some(p => p.endsWith('/transactions/' + id))),
+    // Angka stok yang tampil = stok cloud + perubahan perangkat ini yang belum terkirim
+    // cur = stok di layar saat ini; selisihnya dengan angka terakhir = penjualan yang belum sempat dikirim
+    local(list, cur) {
+      const o = O; if (!o) return list;
+      const inc = pendingInc(o);
+      return list.map(p => { if (!p) return p; const id = String(p.id), d = inc.get(id); const r = d && typeof p.stok === 'number' ? { ...p, stok: p.stok + d } : p; const was = o.shown.get(id); if (r.stok !== undefined) o.shown.set(id, r.stok); if ('nama' in r) o.keys.set(id, Object.keys(r)); return typeof cur === 'number' && typeof was === 'number' && typeof r.stok === 'number' && cur !== was ? { ...r, stok: r.stok + cur - was } : r; });
+    },
+    gone(id) { if (O) O.shown.delete(String(id)); },
+    // Mengembalikan 'full' (produk & transaksi dari salinan lokal), 'first' (transaksi belum punya salinan), atau null (tidak didukung)
+    async start(db, lic, cb) {
+      this.stop();
+      const g = ++gen;
+      if (!install()) return null;
+      const s = { db, lic, cb, meta: {}, offset: 0, offs: [], days: new Map(), since: {}, live: {}, initMarks: { p: new Map(), t: new Map() }, initReload: {}, reloading: {}, seenMarks: new Map(), markedTx: new Set(), liveIds: new Set(), legacyProds: new Set(), stockQ: new Set(), busy: 0, failed: false, connectedAt: 0, receiptOwnUntil: 0 };
+      try { s.meta = (await withTimeout(io(['meta'], 'readonly', tx => ({ __req: tx.objectStore('meta').get(lic) })), 6000)) || {}; }
+      catch (e) { console.warn('[Hemat] tidak aktif di perangkat ini:', e.message); return g === gen ? null : 'stale'; }
+      if (g !== gen) return 'stale';
+      S = s;
+      const oRef = db.ref('.info/serverTimeOffset'), cRef = db.ref('.info/connected');
+      const onO = x => { s.offset = Number(x.val()) || 0; }, onC = x => { s.connectedAt = x.val() ? Date.now() : 0; };
+      oRef.on('value', onO); cRef.on('value', onC);
+      s.offs.push(() => { oRef.off('value', onO); cRef.off('value', onC); });
+      if (!s.meta.installedAt) s.meta.installedAt = now();
+      const iv = setInterval(() => tick(s).catch(() => {}), 60000); s.offs.push(() => clearInterval(iv));
+      s.tick = () => tick(s);
+      return txReady(s) ? 'full' : 'first';
+    },
+    startProducts: () => { const s = S; return s ? startProducts(s) : Promise.resolve(); },
+    startTx: () => { const s = S; return s ? startTx(s) : Promise.resolve(); },
+    // Riwayat lengkap baru saja diunduh dengan cara lama: jadikan salinan lokal, lalu lanjut mode hemat
+    adoptTx: (map, at) => { const s = S; return s ? startTx(s, map, at) : Promise.reject(new Error('tidak aktif')); },
+    watchReceipt: (cb) => { if (S) watchReceipt(S, cb); },
+    now, active: () => !!S,
+    // Hasil "Sinkron dari cloud" manual ikut disimpan sebagai salinan
+    async replace(kind, data) {
+      const s = S; if (!s || !(kind === 'p' ? s.pActive : s.tActive)) return;
+      try { await mReplace(s, kind, new Map(Object.entries(data || {}).filter(([, v]) => v && typeof v === 'object').map(([k, v]) => [k, clone(v)]))); s.meta[kind + 'FullAt'] = now(); await saveMeta(s); } catch (e) { broken(kind, e); }
+    },
+    _tick: () => S && S.tick(),
+    stop() { gen++; const s = S; S = null; if (!s) return; if (s.txWatch) s.txWatch.off(); s.offs.forEach(f => { try { f(); } catch (e) {} }); clearTimeout(s.legacyTimer); }
+  };
+})();
+window.Hemat = Hemat;
+
 function setupDatabaseListeners() {
   if (!firebaseDb) return;
 
   // Hentikan semua listener lama
   fbUnsubscribes.forEach(unsub => unsub());
   fbUnsubscribes = [];
+  let listenersStopped = false;
+  fbUnsubscribes.push(() => { listenersStopped = true; Hemat.stop(); });
 
   console.log(`🔥 Menyiapkan listener Realtime Database untuk toko: ${currentLicenseKey}...`);
 
@@ -1408,13 +2204,20 @@ function setupDatabaseListeners() {
     products.forEach((p, i) => { if (p && p.id !== undefined) indexById.set(String(p.id), i); });
     const removeIdx = new Set();
     batch.forEach(([type, key, val]) => {
+      if (type === 'patch') {
+        const i = indexById.get(String(key));
+        if (i !== undefined) products[i] = { ...products[i], ...Hemat.local([{ id: key, ...val }], products[i].stok)[0], id: products[i].id };
+        return;
+      }
       if (type === 'del') {
         const i = indexById.get(String((val && val.id) || key));
         if (i !== undefined) removeIdx.add(i);
+        Hemat.gone(key);
         return;
       }
       const id = String(val.id !== undefined ? val.id : key);
       const i = indexById.get(id);
+      val = Hemat.local([val], i !== undefined && products[i] ? products[i].stok : undefined)[0];
       if (i !== undefined) {
         const prev = products[i];
         if (prev && (prev.kategori !== val.kategori || prev.rak !== val.rak)) prodCatsDirty = true;
@@ -1443,6 +2246,7 @@ function setupDatabaseListeners() {
     if (!prodInitialDone) { prodInitialBuffer.delete(snap.key); return; }
     queueProd(['del', snap.key, snap.val()]);
   };
+  const attachLegacyProductListeners = () => {
   prodRef.on('child_added', onProdSet, err => console.error('❌ RTDB Products Error:', err.message));
   prodRef.on('child_changed', onProdSet);
   prodRef.on('child_removed', onProdRemoved);
@@ -1457,6 +2261,7 @@ function setupDatabaseListeners() {
     prodInitialBuffer.clear();
     flushProdPending();
   }).catch(err => console.error('❌ RTDB Products Error:', err.message));
+  };
   fbUnsubscribes.push(() => {
     prodRef.off('child_added', onProdSet);
     prodRef.off('child_changed', onProdSet);
@@ -1471,7 +2276,7 @@ function setupDatabaseListeners() {
   // Sekarang memakai child_added/child_changed/child_removed: hanya transaksi yang berubah yang diproses.
   const txRef = firebaseDb.ref(getStorePath('transactions'));
   // Penggabungan awal (sekali saat listener dipasang): cloud + transaksi offline lokal
-  const txInitialMerge = (cloudTxs, scopeCutoffIso = null) => {
+  const txInitialMerge = (cloudTxs, scopeCutoffIso = null, goneIds = null) => {
     
     // Gabungkan transaksi: Cloud + Transaksi lokal yang belum sempat terunggah (Offline)
     // Transaksi dari cloud adalah acuan, TETAPI transaksi lokal yang dibuat saat mode offline/expired
@@ -1505,6 +2310,7 @@ function setupDatabaseListeners() {
     currentLocalTxsMap.forEach(localTx => {
       if (!localTx || !localTx.id) return;
       if (recentlyDeletedTxIds.has(localTx.id)) return;
+      if (goneIds && goneIds.has(localTx.id)) return; // sudah dihapus dari perangkat lain, jangan diunggah lagi
 
       // Jika transaksi ada di lokal tetapi belum ada di cloud, pertahankan dan siapkan upload ke cloud!
       if (!txMap.has(localTx.id)) {
@@ -1512,7 +2318,7 @@ function setupDatabaseListeners() {
         // Saat baru memuat transaksi beberapa hari terakhir saja, transaksi lokal yang lebih lama
         // memang tidak ikut terunduh (bukan berarti belum tersimpan di cloud), jadi jangan diunggah ulang.
         const inScope = !scopeCutoffIso || String(localTx.waktu || '') >= scopeCutoffIso || Number(localTx.sisa_piutang) > 0;
-        if (inScope) localTxsToUpload.push(localTx);
+        if (inScope && !Hemat.isPendingTx(localTx.id)) localTxsToUpload.push(localTx);
       }
     });
 
@@ -1634,6 +2440,7 @@ function setupDatabaseListeners() {
   };
 
   const attachFullTxListener = (firstLoad) => new Promise((resolve) => {
+    const fullStartedAt = Hemat.now();
     if (txHistoryState !== 'full') txHistoryState = 'loading';
     const fullBuffer = new Map();
     let fullDone = false;
@@ -1650,17 +2457,23 @@ function setupDatabaseListeners() {
     txRef.on('child_added', onFullSet, err => console.error('❌ RTDB Transactions Error:', err.message));
     txRef.on('child_changed', onFullSet);
     txRef.on('child_removed', onFullRemoved);
-    fbUnsubscribes.push(() => {
+    const detachFull = () => {
       txRef.off('child_added', onFullSet);
       txRef.off('child_changed', onFullSet);
       txRef.off('child_removed', onFullRemoved);
-    });
+    };
+    fbUnsubscribes.push(detachFull);
     // 'once value' di ref yang sama tidak mengunduh ulang; dipakai sebagai tanda data awal sudah lengkap
     txRef.once('value').then(() => {
       fullDone = true;
       txInitialDone = true;
       detachPartialTxListeners();
       txInitialMerge(Array.from(fullBuffer.values()));
+      // Simpan sebagai salinan lokal agar pembukaan berikutnya tidak perlu mengunduh riwayat lagi
+      if (Hemat.active() && !listenersStopped) {
+        Hemat.adoptTx(new Map(fullBuffer), fullStartedAt).then(() => { if (!listenersStopped && Hemat.active()) detachFull(); })
+          .catch(e => console.warn('[Hemat] riwayat belum tersimpan sebagai salinan:', e.message));
+      }
       fullBuffer.clear();
       txHistoryState = 'full';
       txFullHistoryLoader = null;
@@ -1674,6 +2487,7 @@ function setupDatabaseListeners() {
   // Riwayat lengkap dimuat belakangan (saat kasir sedang santai, atau saat fitur yang butuh riwayat dibuka).
   const partialOffs = [];
   const detachPartialTxListeners = () => { while (partialOffs.length) { try { partialOffs.pop()(); } catch (e) {} } };
+  const startLegacyTxListeners = () => {
   const noIndexUntil = Number(localStorage.getItem('kasir_tx_noindex_until') || 0);
   const useFastStart = Date.now() > noIndexUntil;
 
@@ -1710,6 +2524,54 @@ function setupDatabaseListeners() {
 
     txFullHistoryLoader = () => attachFullTxListener(false);
   }
+  };
+
+  // ── Mulai mode hemat; jika perangkat tidak mendukung, pakai cara lama ──
+  txHistoryState = 'loading';
+  txFullHistoryLoader = null;
+  txFullHistoryPromise = null;
+  txRecentCutoffDateStr = getLocalISODate(new Date()).slice(0, 10);
+  Hemat.start(firebaseDb, getStorePath().slice('stores/'.length), {
+    onProd: (id, val) => { if (val && typeof val === 'object') queueProd(['set', id, val]); else queueProd(['del', id, null]); },
+    onProdPatch: (id, patch) => queueProd(['patch', id, patch]),
+    resetProds: (list) => {
+      prodInitialDone = true;
+      if (list) { products = Hemat.local(list); refreshProductViews(true); }
+      flushProdPending();
+    },
+    onTx: (id, val) => { if (val && typeof val === 'object') queueTx(['set', id, val]); else queueTx(['del', id, null]); },
+    initTx: (list, gone) => {
+      if (txInitialDone) {
+        // Riwayat lengkap sudah tampil (baru diunduh): cukup terapkan perbedaannya
+        const known = new Map(transactions.map(t => [t && t.id, t]));
+        list.forEach(t => { const id = t.id || t.id_transaksi; const cur = known.get(id); if (!cur || JSON.stringify(cur) !== JSON.stringify({ ...t, id })) queueTx(['set', id, t]); });
+        gone.forEach(id => queueTx(['del', id, null]));
+        return;
+      }
+      txInitialDone = true;
+      txInitialMerge(list, null, new Set(gone));
+      txHistoryState = 'full';
+      flushTxPending();
+    },
+    resetTx: (map) => {
+      transactions.filter(t => t && t.id && !map.has(String(t.id))).forEach(t => queueTx(['del', t.id, null]));
+      map.forEach((val, id) => queueTx(['set', id, val]));
+    }
+  }).then(mode => {
+    if (mode === 'stale' || listenersStopped) return;
+    if (!mode) { attachLegacyProductListeners(); startLegacyTxListeners(); startReceiptListener(false); return; }
+    startReceiptListener(true);
+    Hemat.startProducts().catch(e => {
+      console.warn('[Hemat] produk kembali ke cara lama:', e.message);
+      if (!listenersStopped) { prodInitialDone = false; attachLegacyProductListeners(); }
+    });
+    if (mode === 'full') {
+      Hemat.startTx().catch(e => {
+        console.warn('[Hemat] transaksi kembali ke cara lama:', e.message);
+        if (!listenersStopped) startLegacyTxListeners();
+      });
+    } else startLegacyTxListeners();
+  });
 
   fbUnsubscribes.push(() => {
     if (txFlushTimer) clearTimeout(txFlushTimer);
@@ -1868,8 +2730,12 @@ function setupDatabaseListeners() {
       }
     }
   };
-  settingsRef.on('value', settingsCallback, err => console.error('❌ RTDB Settings Error:', err.message));
-  fbUnsubscribes.push(() => settingsRef.off('value', settingsCallback));
+  // Pengaturan struk memuat gambar (bisa ratusan KB): hanya diunduh jika versinya berubah
+  const startReceiptListener = (hemat) => {
+    if (hemat) { Hemat.watchReceipt(settingsCallback); return; }
+    settingsRef.on('value', settingsCallback, err => console.error('❌ RTDB Settings Error:', err.message));
+    fbUnsubscribes.push(() => settingsRef.off('value', settingsCallback));
+  };
 
   // ─── LISTENER PENGATURAN LOYALITAS & VOUCHER ──────────────────────────────
   const loyaltyRef = firebaseDb.ref(getStorePath('settings/loyalty'));
@@ -2074,15 +2940,17 @@ async function executeSyncWithOptions() {
 
   try {
     let summaryMsgs = [];
+    await Hemat.sendPending();
 
     // 1. SINKRONISASI PRODUK
     if (syncProducts) {
       const prodSnapshot = await firebaseDb.ref(getStorePath('products')).once('value');
       const cloudProductsData = prodSnapshot.val();
+      Hemat.replace('p', cloudProductsData);
       if (cloudProductsData) {
         const cloudProducts = Object.values(cloudProductsData);
         if (cloudProducts.length > 0) {
-          products = cloudProducts;
+          products = Hemat.local(cloudProducts);
           saveProductsLocally();
           if (typeof renderProductsTable === 'function') renderProductsTable();
           if (typeof renderPosProducts === 'function') renderPosProducts();
@@ -2103,6 +2971,7 @@ async function executeSyncWithOptions() {
     if (syncTransactions) {
       const txSnapshot = await firebaseDb.ref(getStorePath('transactions')).once('value');
       const cloudTxData = txSnapshot.val();
+      Hemat.replace('t', cloudTxData);
       if (cloudTxData) {
         const cloudTxs = Object.values(cloudTxData);
         cloudTxs.sort((a, b) => parseTxDate(b.waktu).getTime() - parseTxDate(a.waktu).getTime());
@@ -10268,6 +11137,17 @@ function setQuickCash(amount) {
 // --- PROSES CHECKOUT TRANSAKSI ---
 let isCheckingOut = false; // Flag untuk mencegah klik ganda pada tombol bayar
 
+// Nomor transaksi: jam-menit-detik-tanggal + 3 huruf/angka acak. Tanpa akhiran acak, dua kasir yang
+// menekan bayar di detik yang sama menghasilkan nomor sama dan transaksinya saling menimpa di cloud.
+function uniqueTxId(base) {
+  const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // tanpa I, L, O, 0, 1 agar tidak salah baca
+  for (;;) {
+    const r = crypto.getRandomValues(new Uint32Array(3));
+    const id = base + '-' + Array.from(r, n => abc[n % abc.length]).join('');
+    if (!transactions.some(t => t && t.id === id)) return id;
+  }
+}
+
 async function processCheckout() {
   if (cart.length === 0) return;
   // Cegah double-submit jika tombol diklik dua kali cepat
@@ -10419,7 +11299,7 @@ async function processCheckout() {
   const dd = String(now.getDate()).padStart(2, '0');
   const MM = String(now.getMonth() + 1).padStart(2, '0');
   const yy = now.getFullYear().toString().slice(-2);
-  const txId = `${hh}${mm}${ss}${dd}${MM}${yy}`;
+  const txId = uniqueTxId(`${hh}${mm}${ss}${dd}${MM}${yy}`);
   
   let jatuhTempo = null;
   let catatanBon = '';
@@ -10624,7 +11504,8 @@ async function processCheckout() {
     }
 
     // Kirim ke Firebase Realtime Database (non-blocking, di background)
-    if (firebaseDb) {
+    // Jika cloud tidak tersedia, transaksi masuk kotak keluar permanen dan dikirim otomatis saat online
+    if (firebaseDb || Hemat.canQueue()) {
       updateSyncStatus('syncing', 'Mengunggah transaksi...');
       const cleanTx = JSON.parse(JSON.stringify(transaction));
       const cloudUpdates = {};
@@ -10650,7 +11531,7 @@ async function processCheckout() {
         });
       }
 
-      firebaseDb.ref('/').update(cloudUpdates)
+      (firebaseDb ? firebaseDb.ref('/').update(cloudUpdates) : Hemat.queue(cloudUpdates))
         .then(() => {
           console.log('✅ Transaksi & stok berhasil masuk RTDB:', cleanTx.id, cleanTx.waktu);
           updateSyncStatus('online', 'Database Terhubung');
@@ -12869,7 +13750,7 @@ async function saveProduct(event) {
   const categoryInput = document.getElementById('prod-category').value.trim() || 'Umum';
   const priceBuyInput = parseFloat(document.getElementById('prod-price-buy').value) || 0;
   const priceSellInput = parseFloat(document.getElementById('prod-price-sell').value) || 0;
-  const stockInput = parseInt(document.getElementById('prod-stock').value) || 0;
+  let stockInput = parseInt(document.getElementById('prod-stock').value) || 0;
   const barcodeInput = document.getElementById('prod-barcode').value.trim();
   const rackInput = document.getElementById('prod-rack') ? document.getElementById('prod-rack').value.trim() : '';
   const expiryInput = document.getElementById('prod-expiry').value;
@@ -12877,7 +13758,7 @@ async function saveProduct(event) {
   const imageInput = normalizeImageUrl(rawImageInput);
   const promoPriceInput = parseFloat(document.getElementById('prod-promo-price').value) || 0;
   const promoQuotaEl = document.getElementById('prod-promo-quota');
-  const promoQuotaInput = promoQuotaEl ? (parseInt(promoQuotaEl.value) || 0) : 0;
+  let promoQuotaInput = promoQuotaEl ? (parseInt(promoQuotaEl.value) || 0) : 0;
   const chkGrosir = document.getElementById('chk-prod-enable-grosir');
   const isGrosirActive = chkGrosir ? chkGrosir.checked : false;
   const grosirQtyInput = isGrosirActive ? ((parseInt(document.getElementById('prod-grosir-qty') ? document.getElementById('prod-grosir-qty').value : 0) || 0)) : 0;
@@ -12958,6 +13839,13 @@ async function saveProduct(event) {
     targetIndex = editIndex;
   } else {
     targetIndex = products.findIndex(p => p && p.id && p.id.toLowerCase() === idInput.toLowerCase());
+  }
+  // Barang bisa terjual di kasir lain selama formulir ini terbuka. Terapkan hanya perubahan yang diketik
+  // pengguna (selisih terhadap angka saat formulir dibuka) ke stok terbaru.
+  if (editIndex > -1 && targetIndex > -1 && productFormOpened && productFormOpened.id === products[targetIndex].id) {
+    const cur = products[targetIndex];
+    if (typeof cur.stok === 'number') stockInput = Math.max(0, cur.stok + (stockInput - productFormOpened.stok));
+    promoQuotaInput = Math.max(0, (parseInt(cur.kuota_diskon) || 0) + (promoQuotaInput - productFormOpened.kuota));
   }
 
   if (targetIndex === -1 && editIndex === -1) {
@@ -13397,8 +14285,10 @@ function closeProductModal() {
   if (activeTab === 'products') focusProductListSearch();
 }
 
+let productFormOpened = null; // stok & kuota saat formulir edit dibuka
 function editProduct(index) {
   const p = products[index];
+  productFormOpened = { id: p.id, stok: parseInt(p.stok) || 0, kuota: parseInt(p.kuota_diskon) || 0 };
   
   document.getElementById('edit-index').value = index;
   document.getElementById('prod-id').value = p.id;
@@ -22919,7 +23809,7 @@ function confirmApproveApplication() {
     const dd = String(now.getDate()).padStart(2, '0');
     const MM = String(now.getMonth() + 1).padStart(2, '0');
     const yy = now.getFullYear().toString().slice(-2);
-    const txId = `${hh}${mm}${ss}${dd}${MM}${yy}`;
+    const txId = uniqueTxId(`${hh}${mm}${ss}${dd}${MM}${yy}`);
 
     const tx = {
       id: txId,
@@ -30198,7 +31088,7 @@ function submitManualDebt(event) {
     const dd = String(now.getDate()).padStart(2, '0');
     const MM = String(now.getMonth() + 1).padStart(2, '0');
     const yy = now.getFullYear().toString().slice(-2);
-    const txId = `${hh}${mm}${ss}${dd}${MM}${yy}`;
+    const txId = uniqueTxId(`${hh}${mm}${ss}${dd}${MM}${yy}`);
     const tx = {
       id: txId,
       waktu: now.toISOString(),
