@@ -798,6 +798,10 @@
                 </div>
               </div>
               
+              <div id="edit-kasir-banner" style="display: none; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.6rem; padding: 0.6rem 0.85rem; background: #fef3c7; border: 1.5px solid #f59e0b; border-radius: 10px; color: #78350f; font-size: 0.88rem; font-weight: 700;">
+                <span>✏️ Sedang mengedit transaksi <span id="edit-kasir-id"></span></span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="cancelEditKasir()" style="padding: 0.3rem 0.7rem; font-size: 0.8rem;">Batal Edit</button>
+              </div>
               <div class="cart-list" id="cart-list">
                 <div class="empty-cart-state">
                   <i data-lucide="shopping-bag" class="icon-empty"></i>
@@ -1085,6 +1089,15 @@
                     <svg viewBox="0 0 24 24" style="width: 17px; height: 17px;" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
                     <span>Input Sales Baru</span>
                   </button>
+                  <button type="button" class="btn btn-secondary" onclick="downloadSalesExcelTemplate()" title="Unduh contoh format Excel untuk input sales massal" style="display: flex; align-items: center; gap: 0.4rem; padding: 0.55rem 0.9rem; border-radius: 9px; font-weight: 700;">
+                    <svg viewBox="0 0 24 24" style="width: 16px; height: 16px;" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+                    <span>Contoh Excel</span>
+                  </button>
+                  <button type="button" class="btn btn-primary" onclick="document.getElementById('excel-sales-file-input').click()" title="Masukkan banyak sales sekaligus dari file Excel" style="display: flex; align-items: center; gap: 0.4rem; padding: 0.55rem 0.9rem; border-radius: 9px; font-weight: 700; background: #16a34a; border-color: #16a34a;">
+                    <svg viewBox="0 0 24 24" style="width: 16px; height: 16px;" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
+                    <span>Upload Excel</span>
+                  </button>
+                  <input type="file" id="excel-sales-file-input" accept=".xlsx, .xls, .csv" style="display: none;" onchange="handleSalesExcelUpload(event)">
                 </div>
               </div>
 
@@ -2702,6 +2715,10 @@
                 <input type="checkbox" id="chk-enable-wa-receipt" style="width: 1.25rem; height: 1.25rem; accent-color: var(--primary-color);">
                 Aktifkan Tombol Kirim Nota ke WhatsApp pada Dialog Nota
               </label>
+              <label id="baris-banyak-tab" style="display: flex; align-items: center; gap: 0.75rem; font-size: 0.95rem; font-weight: 500; cursor: pointer;">
+                <input type="checkbox" id="chk-banyak-tab" onchange="aturBanyakTab(this)" style="width: 1.25rem; height: 1.25rem; flex-shrink: 0; accent-color: var(--primary-color);">
+                <span>Izinkan kasir dibuka di beberapa tab <small style="display: block; color: var(--text-muted);">Hanya untuk browser ini dan perlu Cloud aktif. Kalau dimatikan, tab kedua akan dikunci.</small></span>
+              </label>
 
               <!-- PENGATURAN AMBANG BATAS STOK HABIS / MENIPIS -->
               <div style="margin-top: 0.5rem; padding: 0.85rem; background: var(--bg-surface-elevated); border: 1.5px solid var(--border-color); border-radius: 10px;">
@@ -3179,7 +3196,7 @@
                   <div style="font-size: 0.8rem; color: var(--text-muted);">Owner memiliki akses tanpa batas ke semua tab & pengaturan.</div>
                 </div>
                 <div style="display: flex; gap: 0.5rem; align-items: center;">
-                  <input type="password" id="owner-pin-input" maxlength="6" placeholder="PIN Owner" style="width: 120px; text-align: center; font-family: monospace; font-size: 1.1rem; letter-spacing: 2px; padding: 0.4rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); background: var(--bg-surface);">
+                  <input type="password" id="owner-pin-input" inputmode="numeric" autocomplete="new-password" maxlength="6" placeholder="PIN Owner" style="width: 120px; text-align: center; font-family: monospace; font-size: 1.1rem; letter-spacing: 2px; padding: 0.4rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); background: var(--bg-surface);">
                   <button class="btn btn-primary btn-sm" onclick="saveOwnerPin()">Simpan PIN Owner</button>
                 </div>
               </div>
@@ -3198,7 +3215,7 @@
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                   <label for="new-cashier-pin">PIN Angka (4-6 Digit)</label>
-                  <input type="password" id="new-cashier-pin" maxlength="6" placeholder="Contoh: 1234" style="padding: 0.45rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-family: monospace; text-align: center; letter-spacing: 2px;">
+                  <input type="password" id="new-cashier-pin" inputmode="numeric" autocomplete="new-password" maxlength="6" placeholder="Kosong = 1234" style="padding: 0.45rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-family: monospace; text-align: center; letter-spacing: 2px;">
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                   <label for="new-cashier-shift">Jadwal Shift Kerja</label>
@@ -3266,10 +3283,10 @@
                     <input type="checkbox" id="perm-expenses"> Biaya / Kas Kecil
                   </label>
                   <label style="font-size: 0.85rem; display: flex; align-items: center; gap: 0.35rem; cursor: pointer; color: #dc2626;">
-                    <input type="checkbox" id="perm-delete-tx"> Hapus Transaksi (Sensitif)
+                    <input type="checkbox" id="perm-edit-tx"> Edit Transaksi (Sensitif)
                   </label>
                   <label style="font-size: 0.85rem; display: flex; align-items: center; gap: 0.35rem; cursor: pointer; color: #dc2626;">
-                    <input type="checkbox" id="perm-edit-price"> Ubah Harga Manual di POS
+                    <input type="checkbox" id="perm-delete-tx"> Hapus Transaksi (Sensitif)
                   </label>
                 </div>
               </div>
@@ -3334,6 +3351,8 @@
                 </div>
               </div>
             </div>
+
+            <button type="button" class="btn btn-secondary" onclick="openRiwayatShift()" style="width: 100%; margin-bottom: 1rem; font-weight: 700;">📋 Riwayat Shift, Jam Kerja &amp; Serah Terima Uang</button>
 
             <!-- Pengaturan Toko dengan 2 Komputer / Multi-POS (Disediakan Checkbox Toggle) -->
             <div style="background: var(--bg-surface-elevated); border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); padding: 0.85rem; margin-bottom: 1rem; width: 100%; box-sizing: border-box;">
@@ -3411,6 +3430,8 @@
               </label>
               <small style="color: #64748b; font-size: 0.78rem; width: 100%;">💡 Data utama kasir sudah otomatis tersimpan aman di sistem komputer Anda.</small>
             </div>
+
+            <div id="backup-last-info" style="margin-bottom: 0.85rem; font-size: 0.85rem; font-weight: 600; word-break: break-word;"></div>
 
             <!-- Kontrol Folder Backup (Hanya tampil jika dicentang) -->
             <div id="folder-backup-controls" style="display: none;">
@@ -3932,6 +3953,8 @@
   </div>
 
   <!-- MODAL: EDIT TRANSAKSI (MODERN & MINIMALIS) -->
+  <!-- Barang diatur di keranjang halaman kasir; dialog ini hanya untuk pembayaran & simpan -->
+  <style>#edit-transaction-modal .edit-tx-search-container, #edit-transaction-modal .edit-tx-qty-stepper, #edit-transaction-modal .edit-tx-remove-btn { display: none !important; } .edit-tx-qty-ro { font-weight: 700; color: var(--text-muted); }</style>
   <div class="modal-overlay" id="edit-transaction-modal" style="display: none;">
     <div class="modal-card edit-tx-modal-card">
       <!-- Header Modern -->
@@ -4119,7 +4142,7 @@
 
       <!-- Footer Aksi -->
       <div class="modal-footer edit-tx-footer">
-        <button type="button" class="btn btn-secondary edit-tx-btn-cancel" onclick="closeEditTransactionModal()">Batal</button>
+        <button type="button" class="btn btn-secondary edit-tx-btn-cancel" onclick="closeEditTransactionModal()">Kembali ke Keranjang</button>
         <button type="button" class="btn btn-success edit-tx-btn-save" id="btn-save-edited-tx" onclick="saveEditedTransaction()">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
           Simpan Perubahan
@@ -4310,6 +4333,22 @@
     </div>
   </div>
 
+  <!-- MODAL: UKURAN STIKER LEMBARAN -->
+  <div class="modal-overlay" id="stiker-lembar-modal" style="display: none; z-index: 100060 !important;">
+    <div class="modal-card" style="max-width: 520px; width: 92%;">
+      <div class="modal-header"><h2>Atur Ukuran Stiker</h2><button class="close-modal-btn" onclick="tutupAturStiker()">&times;</button></div>
+      <div class="modal-body">
+        <p style="margin:0;font-size:0.85rem;color:var(--text-muted);">Ukur kertas stiker dengan penggaris, dalam milimeter (1 cm = 10 mm).</p>
+        <h4 style="margin:0.9rem 0 0.4rem;font-size:0.88rem;">1. Seluruh kertas</h4><div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;"><div class="form-group" style="margin:0;"><label for="stiker-kertasL" style="font-size:0.8rem;font-weight:600;">Lebar kertas (mm)</label><input type="number" id="stiker-kertasL" step="0.1" placeholder="" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div><div class="form-group" style="margin:0;"><label for="stiker-kertasT" style="font-size:0.8rem;font-weight:600;">Tinggi kertas (mm)</label><input type="number" id="stiker-kertasT" step="0.1" placeholder="" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div></div><h4 style="margin:0.9rem 0 0.4rem;font-size:0.88rem;">2. Jumlah kotak</h4><div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;"><div class="form-group" style="margin:0;"><label for="stiker-kolom" style="font-size:0.8rem;font-weight:600;">Kotak ke samping</label><input type="number" id="stiker-kolom" step="1" placeholder="" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div><div class="form-group" style="margin:0;"><label for="stiker-baris" style="font-size:0.8rem;font-weight:600;">Kotak ke bawah</label><input type="number" id="stiker-baris" step="1" placeholder="" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div></div><h4 style="margin:0.9rem 0 0.4rem;font-size:0.88rem;">3. Satu kotak stiker</h4><div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;"><div class="form-group" style="margin:0;"><label for="stiker-lebar" style="font-size:0.8rem;font-weight:600;">Lebar stiker (mm)</label><input type="number" id="stiker-lebar" step="0.1" placeholder="" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div><div class="form-group" style="margin:0;"><label for="stiker-tinggi" style="font-size:0.8rem;font-weight:600;">Tinggi stiker (mm)</label><input type="number" id="stiker-tinggi" step="0.1" placeholder="" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div></div><h4 style="margin:0.9rem 0 0.4rem;font-size:0.88rem;">4. Celah antar stiker</h4><div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;"><div class="form-group" style="margin:0;"><label for="stiker-celahX" style="font-size:0.8rem;font-weight:600;">Celah kiri-kanan (mm)</label><input type="number" id="stiker-celahX" step="0.1" placeholder="0" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div><div class="form-group" style="margin:0;"><label for="stiker-celahY" style="font-size:0.8rem;font-weight:600;">Celah atas-bawah (mm)</label><input type="number" id="stiker-celahY" step="0.1" placeholder="0" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div></div><h4 style="margin:0.9rem 0 0.4rem;font-size:0.88rem;">5. Tepi kertas ke stiker pertama</h4><div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;"><div class="form-group" style="margin:0;"><label for="stiker-kiri" style="font-size:0.8rem;font-weight:600;">Dari tepi kiri (mm)</label><input type="number" id="stiker-kiri" step="0.1" placeholder="0" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div><div class="form-group" style="margin:0;"><label for="stiker-atas" style="font-size:0.8rem;font-weight:600;">Dari tepi atas (mm)</label><input type="number" id="stiker-atas" step="0.1" placeholder="0" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div></div><h4 style="margin:0.9rem 0 0.4rem;font-size:0.88rem;">6. Koreksi kalau hasil cetak bergeser</h4><div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;"><div class="form-group" style="margin:0;"><label for="stiker-geserX" style="font-size:0.8rem;font-weight:600;">Geser ke kanan (mm, minus = kiri)</label><input type="number" id="stiker-geserX" step="0.1" placeholder="0" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div><div class="form-group" style="margin:0;"><label for="stiker-geserY" style="font-size:0.8rem;font-weight:600;">Geser ke bawah (mm, minus = atas)</label><input type="number" id="stiker-geserY" step="0.1" placeholder="0" oninput="periksaFormStiker()" style="width:100%;padding:0.45rem;border:1px solid var(--border-color);border-radius:6px;"></div></div>
+        <div id="stiker-periksa" style="margin-top:0.9rem;font-size:0.85rem;font-weight:700;"></div>
+      </div>
+      <div class="modal-footer flex-end" style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+        <button class="btn btn-secondary" onclick="cetakLembarUjiStiker()">Cetak Lembar Uji</button>
+        <button class="btn btn-primary" onclick="if (simpanAturStiker()) tutupAturStiker()">Simpan</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: CETAK LABEL HARGA (FITUR BARU) -->
   <div class="modal-overlay" id="print-label-modal" style="display: none;">
     <div class="modal-card" style="max-width: 500px;">
@@ -4320,6 +4359,26 @@
       <div class="modal-body">
         <input type="hidden" id="print-label-prod-id">
         
+        <div class="form-group" style="margin-bottom: 0.75rem;">
+          <label for="print-label-paper" style="font-weight: 700;">Kertas / Printer</label>
+          <select id="print-label-paper" onchange="pilihKertasLabel(this.value)" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-family: var(--font-main); font-weight: 600; outline: none;">
+            <optgroup label="Printer biasa">
+              <option value="A4">Kertas A4 (210 × 297 mm)</option>
+              <option value="F4">Kertas F4 / Folio (215 × 330 mm)</option>
+              <option value="lembar">Stiker Lembaran (kertas label berkotak)</option>
+            </optgroup>
+            <optgroup label="Printer thermal">
+              <option value="thermal58">Thermal 58mm</option>
+              <option value="thermal80">Thermal 80mm</option>
+              <option value="label">Printer Stiker Label (ukuran sesuai pengaturan)</option>
+            </optgroup>
+          </select>
+          <div class="stiker-lembar-panel" style="display: none; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 0.5rem; padding: 0.6rem 0.75rem; border: 1px dashed var(--border-color); border-radius: 8px; font-size: 0.82rem;">
+            <span class="stiker-lembar-info" style="flex: 1; min-width: 180px; font-weight: 600;"></span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="bukaAturStiker()">Atur Ukuran Stiker</button>
+            <label for="print-label-mulai" style="display: flex; align-items: center; gap: 0.4rem; width: 100%; margin: 0;">Mulai dari kotak ke- <input type="number" id="print-label-mulai" min="1" value="1" style="width: 70px; padding: 0.3rem; border: 1px solid var(--border-color); border-radius: 6px;"> <small style="color: var(--text-muted);">(kalau lembarnya sudah terpakai sebagian)</small></label>
+          </div>
+        </div>
         <div class="form-group" style="margin-bottom: 1rem;">
           <label for="print-label-type">Tipe Label</label>
           <select id="print-label-type" onchange="updateLabelPreview()" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-family: var(--font-main); font-weight: 600; outline: none;">
@@ -4378,6 +4437,26 @@
         <button class="close-modal-btn" onclick="closeBulkPrintLabelModal()">&times;</button>
       </div>
       <div class="modal-body">
+        <div class="form-group" style="margin-bottom: 0.75rem;">
+          <label for="bulk-print-label-paper" style="font-weight: 700;">Kertas / Printer</label>
+          <select id="bulk-print-label-paper" onchange="pilihKertasLabel(this.value)" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-family: var(--font-main); font-weight: 600; outline: none;">
+            <optgroup label="Printer biasa">
+              <option value="A4">Kertas A4 (210 × 297 mm)</option>
+              <option value="F4">Kertas F4 / Folio (215 × 330 mm)</option>
+              <option value="lembar">Stiker Lembaran (kertas label berkotak)</option>
+            </optgroup>
+            <optgroup label="Printer thermal">
+              <option value="thermal58">Thermal 58mm</option>
+              <option value="thermal80">Thermal 80mm</option>
+              <option value="label">Printer Stiker Label (ukuran sesuai pengaturan)</option>
+            </optgroup>
+          </select>
+          <div class="stiker-lembar-panel" style="display: none; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 0.5rem; padding: 0.6rem 0.75rem; border: 1px dashed var(--border-color); border-radius: 8px; font-size: 0.82rem;">
+            <span class="stiker-lembar-info" style="flex: 1; min-width: 180px; font-weight: 600;"></span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="bukaAturStiker()">Atur Ukuran Stiker</button>
+            <label for="bulk-print-label-mulai" style="display: flex; align-items: center; gap: 0.4rem; width: 100%; margin: 0;">Mulai dari kotak ke- <input type="number" id="bulk-print-label-mulai" min="1" value="1" style="width: 70px; padding: 0.3rem; border: 1px solid var(--border-color); border-radius: 6px;"> <small style="color: var(--text-muted);">(kalau lembarnya sudah terpakai sebagian)</small></label>
+          </div>
+        </div>
         <div class="form-group" style="margin-bottom: 0.75rem;">
           <label for="bulk-print-label-type" style="font-weight: 700;">Tipe Label Cetak</label>
           <select id="bulk-print-label-type" onchange="updateBulkLabelPreview()" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-family: var(--font-main); font-weight: 600; outline: none;">
@@ -4814,223 +4893,116 @@
           <span style="display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; background: rgba(16, 185, 129, 0.1); border-radius: 8px; color: #059669;">
             <i data-lucide="package-plus" style="width: 18px; height: 18px;"></i>
           </span>
-          <span id="sales-delivery-modal-title">Input Nota Pembelian &amp; Kirim Barang dari Sales</span>
+          <span id="sales-delivery-modal-title">Terima Barang dari Sales</span>
         </h3>
         <button type="button" class="close-modal-btn" onclick="closeSalesDeliveryModal()">&times;</button>
       </div>
-      <form id="sales-delivery-form" onsubmit="saveSalesDelivery(event)" style="display: flex; flex-direction: column; flex: 1; overflow: hidden; margin: 0;">
+      <form id="sales-delivery-form" onsubmit="saveSalesDelivery(event)" novalidate style="display: flex; flex-direction: column; flex: 1; overflow: hidden; margin: 0;">
         <input type="hidden" id="delivery-id" value="">
-        <div class="modal-body" style="flex: 1; overflow-y: auto; padding: 1.25rem;">
-          <!-- Info Header Nota & Pengaturan PPN -->
-          <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin-bottom: 1rem; padding: 0.85rem; background: var(--bg-surface-elevated); border: 1px solid var(--border-color); border-radius: 10px; align-items: start;">
-            <div class="form-group" style="margin-bottom: 0;">
-              <label for="delivery-sales-select" style="font-weight: 700; display: block; margin-bottom: 0.35rem; font-size: 0.85rem;">Pilih Sales*</label>
-              <select id="delivery-sales-select" required onchange="onDeliverySalesChanged()" style="width: 100%; padding: 0.55rem 0.75rem; border: 1.5px solid var(--border-color); border-radius: 8px; background: var(--bg-surface); color: var(--text-main); height: 42px; box-sizing: border-box;">
-                <option value="">-- Pilih Sales --</option>
-              </select>
-            </div>
-            <div class="form-group" style="margin-bottom: 0;">
-              <label for="delivery-invoice-no" style="font-weight: 700; display: block; margin-bottom: 0.35rem; font-size: 0.85rem;">No. Nota / Faktur*</label>
-              <input type="text" id="delivery-invoice-no" required placeholder="Misal: INV-2026-0901" style="width: 100%; padding: 0.55rem 0.75rem; border: 1.5px solid var(--border-color); border-radius: 8px; height: 42px; box-sizing: border-box;">
-            </div>
-            <div class="form-group" style="margin-bottom: 0;">
-              <label for="delivery-date" style="font-weight: 700; display: block; margin-bottom: 0.35rem; font-size: 0.85rem;">Tanggal Datang Barang*</label>
-              <input type="date" id="delivery-date" required style="width: 100%; padding: 0.5rem 0.75rem; border: 1.5px solid var(--border-color); border-radius: 8px; height: 42px; box-sizing: border-box;">
-            </div>
-            <!-- Pengaturan PPN Otomatis (Sejajar dengan kolom input lainnya) -->
-            <div class="form-group" style="margin-bottom: 0;">
-              <label style="font-weight: 700; display: block; margin-bottom: 0.35rem; font-size: 0.85rem;">PPN Pembelian</label>
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; background: var(--bg-surface); padding: 0.35rem 0.75rem; border-radius: 8px; border: 1.5px solid var(--border-color); height: 42px; box-sizing: border-box;">
-                <div style="display: flex; align-items: center; gap: 0.35rem;">
-                  <span style="font-weight: 800; font-size: 0.85rem; color: var(--text-main);">PPN</span>
-                  <input type="number" id="delivery-ppn-percent" value="11" min="0" max="100" step="0.5" oninput="onDeliveryPpnPercentChanged()" style="width: 50px; padding: 0.2rem 0.35rem; border: 1.5px solid var(--border-color); border-radius: 6px; font-weight: 800; font-size: 0.85rem; text-align: center;">
-                  <span style="font-size: 0.85rem; font-weight: 800; color: var(--text-main);">%</span>
-                </div>
-                <label style="display: flex; align-items: center; gap: 0.35rem; margin: 0; cursor: pointer;" title="Centang jika nota pembelian ini dikenakan PPN">
-                  <input type="checkbox" id="delivery-has-ppn" checked onchange="toggleDeliveryPpnMode()" style="accent-color: #ea580c; width: 18px; height: 18px; cursor: pointer;">
-                  <span style="font-size: 0.78rem; font-weight: 700; color: #ea580c;">Aktif</span>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <!-- Section Item Datang -->
-          <div style="margin-bottom: 1rem;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; flex-wrap: wrap; gap: 0.5rem;">
-              <h4 style="margin: 0; font-size: 0.95rem; font-weight: 700; color: var(--text-main);">Rincian Barang yang Datang:</h4>
-              <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
-                <button type="button" class="btn btn-secondary btn-sm" onclick="addDeliveryItemRow()" style="font-weight: 600; padding: 0.35rem 0.75rem;">+ Tambah Manual</button>
-              </div>
-            </div>
-
-            <!-- Search & Barcode Input Khusus Barang Datang (Mendukung Scanner USB / Pistol & Pencarian Nama Cepat) -->
-            <div style="background: #f1f5f9; border: 1.5px dashed #0284c7; border-radius: 10px; padding: 0.65rem 0.85rem; margin-bottom: 0.75rem; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
-              <div style="display: flex; align-items: center; gap: 0.4rem; color: #0284c7; font-weight: 800; font-size: 0.88rem; min-width: 140px;">
-                <span>🔍 Cari / Scan Barcode:</span>
-              </div>
-              <div style="flex: 1; min-width: 220px; position: relative;">
-                <input type="text" id="delivery-barcode-input" placeholder="Ketik nama atau scan barcode produk sales..." autocomplete="off" oninput="filterDeliveryBarcodeSearch()" onkeydown="handleDeliveryBarcodeKeyDown(event)" style="width: 100%; box-sizing: border-box; font-size: 0.92rem; font-weight: 700; padding: 0.45rem 0.75rem; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #ffffff;">
-                <div class="floating-results" id="delivery-floating-results"></div>
-              </div>
-              <button type="button" class="btn btn-primary btn-sm" onclick="processDeliveryBarcodeManual()" style="font-weight: 700; padding: 0.45rem 0.85rem; background: #0284c7; border-color: #0284c7;">
-                ➕ Masukkan
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="openCameraScanner('delivery')" title="Nyalakan Kamera HP/Laptop untuk Scan Barcode" style="font-weight: 700; padding: 0.45rem 0.85rem; display: flex; align-items: center; gap: 0.35rem;">
-                📹 Kamera
-              </button>
-            </div>
-            
-            <div class="table-wrapper" style="border: 1px solid var(--border-color); border-radius: 10px; overflow: hidden;">
-              <table style="width: 100%; border-collapse: collapse; font-size: 0.85rem;" id="delivery-items-table">
-                <thead>
-                  <tr style="background: var(--bg-surface-elevated); border-bottom: 1px solid var(--border-color);">
-                    <th style="padding: 0.6rem 0.5rem; text-align: left; min-width: 170px;">Produk*</th>
-                    <th style="padding: 0.6rem 0.5rem; width: 95px;">Satuan Input*</th>
-                    <th style="padding: 0.6rem 0.5rem; width: 75px;">Jumlah*</th>
-                    <th style="padding: 0.6rem 0.5rem; width: 110px;" id="th-delivery-price-nota">Harga di Nota*</th>
-                    <th style="padding: 0.6rem 0.5rem; width: 125px;" id="th-delivery-price-buy">Harga Beli + PPN*</th>
-                    <th style="padding: 0.6rem 0.5rem; width: 105px;">Harga Jual*</th>
-                    <th style="padding: 0.6rem 0.5rem; width: 115px;">Tgl Expired</th>
-                    <th style="padding: 0.6rem 0.5rem; width: 105px; text-align: right;">Subtotal</th>
-                    <th style="padding: 0.6rem 0.5rem; width: 40px; text-align: center;">✕</th>
-                  </tr>
-                </thead>
-                <tbody id="delivery-items-tbody">
-                  <!-- Baris item dinamis -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- SECTION: POTONG RETUR BARANG SEBELUMNYA (JIKA ADA RETUR AKTIF DARI SALES INI) -->
-          <div id="delivery-return-deduction-card" style="padding: 0.85rem; background: rgba(239, 68, 68, 0.04); border: 1.5px dashed rgba(239, 68, 68, 0.35); border-radius: 10px; margin-bottom: 1rem;">
-            <div style="font-weight: 700; font-size: 0.9rem; margin-bottom: 0.35rem; display: flex; align-items: center; justify-content: space-between; color: #dc2626;">
-              <span style="display: flex; align-items: center; gap: 0.35rem;">
-                <span>🔄</span>
-                <span>Potong Retur Barang dari Nota Ini (Opsional)</span>
-              </span>
-              <span id="delivery-pending-returns-badge" style="font-size: 0.78rem; font-weight: 600; padding: 0.15rem 0.5rem; border-radius: 4px; background: rgba(239, 68, 68, 0.12); color: #dc2626;">0 Retur Siap Dipotong</span>
-            </div>
-            <p style="font-size: 0.78rem; color: var(--text-muted); margin: 0 0 0.5rem 0;">Pilih retur barang yang disetujui sales untuk langsung memotong nilai tagihan nota ini:</p>
-            <div id="delivery-return-checkbox-list" style="max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.85rem;">
-              <div style="color: var(--text-muted); font-size: 0.8rem; font-style: italic;">Pilih sales terlebih dahulu untuk melihat catatan retur yang belum dipotong.</div>
-            </div>
-          </div>
-
-          <!-- Kalkulasi Total, Diskon & Bonus Gratis -->
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem; padding: 0.85rem; background: var(--bg-surface-elevated); border: 1px solid var(--border-color); border-radius: 10px; margin-bottom: 1rem;">
-            <div class="form-group">
-              <label for="delivery-discount" style="font-weight: 600; display: block; margin-bottom: 0.25rem; font-size: 0.85rem;">Diskon Nota / Promo (Rp):</label>
-              <input type="number" id="delivery-discount" min="0" value="0" oninput="calculateDeliveryGrandTotal()" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: 6px;">
-            </div>
-            <div class="form-group">
-              <label for="delivery-return-discount-display" style="font-weight: 600; display: block; margin-bottom: 0.25rem; font-size: 0.85rem; color: #dc2626;">Potongan Nilai Retur (Rp):</label>
-              <input type="text" id="delivery-return-discount-display" readonly value="Rp 0" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px; background: rgba(239, 68, 68, 0.05); color: #dc2626; font-weight: 700; font-family: monospace;">
-            </div>
-            <div class="form-group">
-              <label for="delivery-bonus-info" style="font-weight: 600; display: block; margin-bottom: 0.25rem; font-size: 0.85rem;">Gratis Produk / Bonus dari Sales:</label>
-              <input type="text" id="delivery-bonus-info" placeholder="Contoh: Gratis 2 pcs Minyak Goreng" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: 6px;">
-            </div>
-            <div class="form-group" style="text-align: right; display: flex; flex-direction: column; justify-content: center;">
-              <span style="font-size: 0.8rem; color: var(--text-muted); display: block;">Total Bersih Tagihan:</span>
-              <span id="delivery-grand-total-display" style="font-size: 1.4rem; font-weight: 800; color: var(--color-primary);">Rp 0</span>
-            </div>
-          </div>
-
-          <!-- OPSI SISTEM PEMBAYARAN & TEMPO / HUTANG -->
-          <div style="padding: 0.85rem; background: var(--bg-card); border: 1.5px dashed var(--border-color); border-radius: 10px; margin-bottom: 1rem;">
-            <div style="font-weight: 700; font-size: 0.92rem; margin-bottom: 0.5rem; display: flex; align-items: center; gap: 0.4rem; color: var(--text-main);">
-              <span style="display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; background: rgba(37, 99, 235, 0.1); border-radius: 6px; color: #2563eb;">
-                <i data-lucide="credit-card" style="width: 14px; height: 14px;"></i>
-              </span>
-              <span>Sistem Pembayaran Nota Sales</span>
-            </div>
-
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.75rem;">
-              <div class="form-group">
-                <label for="delivery-pay-status" style="font-weight: 700; display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.35rem; font-size: 0.85rem; color: var(--text-main);">
-                  <span style="display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: rgba(16, 185, 129, 0.1); border-radius: 6px; color: #059669;">
-                    <i data-lucide="check-circle-2" style="width: 13px; height: 13px;"></i>
-                  </span>
-                  <span>Status Pembayaran*</span>
-                </label>
-                <select id="delivery-pay-status" onchange="onDeliveryPayStatusChanged()" style="width: 100%; padding: 0.55rem 0.75rem; border: 1.5px solid var(--border-color); border-radius: 8px; background: var(--bg-surface); color: var(--text-main); font-weight: 600; font-size: 0.88rem;">
-                  <option value="Lunas">Langsung Lunas (Tunai/Transfer)</option>
-                  <option value="Tempo">Tempo / Tagihan (Belum Lunas)</option>
-                </select>
-              </div>
-
-              <div class="form-group" id="delivery-tempo-due-group" style="display: none;">
-                <label for="delivery-due-date" style="font-weight: 700; display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.35rem; color: #dc2626; font-size: 0.85rem;">
-                  <span style="display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: rgba(220, 38, 38, 0.1); border-radius: 6px; color: #dc2626;">
-                    <i data-lucide="calendar" style="width: 13px; height: 13px;"></i>
-                  </span>
-                  <span>Tanggal Jatuh Tempo*</span>
-                </label>
-                <input type="date" id="delivery-due-date" style="width: 100%; padding: 0.5rem 0.75rem; border: 1.5px solid #dc2626; border-radius: 8px;">
-              </div>
-
-              <div class="form-group" id="delivery-tempo-paid-group" style="display: none;">
-                <label for="delivery-paid-amount" style="font-weight: 700; display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.35rem; font-size: 0.85rem; color: var(--text-main);">
-                  <span style="display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: rgba(234, 88, 12, 0.1); border-radius: 6px; color: #ea580c;">
-                    <i data-lucide="banknote" style="width: 13px; height: 13px;"></i>
-                  </span>
-                  <span>Dibayar Sekarang / DP (Rp):</span>
-                </label>
-                <input type="number" id="delivery-paid-amount" min="0" value="0" oninput="calculateDeliveryGrandTotal()" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px;">
-              </div>
-
-              <div class="form-group" id="delivery-fund-source-group">
-                <label for="delivery-fund-source" style="font-weight: 700; display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.35rem; font-size: 0.85rem; color: var(--text-main);">
-                  <span style="display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: rgba(14, 165, 233, 0.1); border-radius: 6px; color: #0284c7;">
-                    <i data-lucide="wallet" style="width: 13px; height: 13px;"></i>
-                  </span>
-                  <span>Sumber Dana Pembayaran*</span>
-                </label>
-                <select id="delivery-fund-source" style="width: 100%; padding: 0.55rem 0.75rem; border: 1.5px solid var(--border-color); border-radius: 8px; background: var(--bg-surface); color: var(--text-main); font-weight: 600; font-size: 0.88rem;">
-                  <option value="dana_lain" selected>Gunakan Dana Lain / Kas Luar Toko</option>
-                  <option value="saldo_penjualan">Potong dari Saldo Penjualan Kasir</option>
-                </select>
-              </div>
-            </div>
-
-            <div id="delivery-tempo-balance-info" style="display: none; margin-top: 0.5rem; font-size: 0.85rem; font-weight: 700; color: #dc2626; background: rgba(239, 68, 68, 0.08); padding: 0.4rem 0.75rem; border-radius: 6px;">
-              Sisa Hutang Tagihan: <span id="delivery-remaining-balance-display">Rp 0</span>
-            </div>
-          </div>
-
-          <!-- UPLOAD / INPUT LINK GAMBAR NOTA FISIK DARI SALES -->
-          <div style="padding: 0.85rem; background: var(--bg-surface-elevated); border: 1px solid var(--border-color); border-radius: 10px;">
-            <label for="delivery-image-url" style="font-weight: 700; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.35rem; font-size: 0.88rem; color: var(--text-main);">
-              <span style="display: flex; align-items: center; gap: 0.35rem;">
-                <span style="display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; background: rgba(16, 185, 129, 0.1); border-radius: 6px; color: #059669;">
-                  <i data-lucide="camera" style="width: 13px; height: 13px;"></i>
-                </span>
-                <span>Foto Nota Fisik (Upload File Lokal atau Masukkan URL)</span>
-              </span>
-              <span style="font-size: 0.75rem; font-weight: normal; color: var(--text-muted);">Gratis ImgBB Cloud</span>
+        <div class="modal-body nota-form" style="flex: 1; overflow-y: auto; padding: 1.1rem 1.25rem;">
+          <!-- 1. SALES -->
+          <h4 class="nota-langkah"><span>1</span>Kiriman dari siapa?</h4>
+          <div class="nota-grid" style="margin-bottom: 1.25rem;">
+            <label style="grid-column: span 2;"><span>Sales</span>
+              <select id="delivery-sales-select" onchange="onDeliverySalesChanged()"><option value="">-- Pilih Sales --</option></select>
             </label>
-            <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
-              <input type="url" id="delivery-image-url" placeholder="URL foto akan terisi otomatis setelah upload..." oninput="previewDeliveryImage(this.value)" style="flex: 1; min-width: 200px; padding: 0.55rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; font-size: 0.85rem;">
-              <label class="btn btn-primary btn-sm" style="display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.55rem 0.85rem; font-weight: 700; cursor: pointer; margin: 0; background: #059669; border-color: #059669; color: #fff; border-radius: 8px;">
-                <svg viewBox="0 0 24 24" style="width: 14px; height: 14px;" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-                <span id="btn-delivery-upload-label">📁 Upload Foto</span>
-                <input type="file" accept="image/*" style="display: none;" onchange="handleImageFileUpload(this, 'delivery-image-url', previewDeliveryImage, 'btn-delivery-upload-label')">
-              </label>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="previewDeliveryImage(document.getElementById('delivery-image-url').value)" style="padding: 0.55rem 0.75rem; font-weight: 600;">Lihat</button>
-            </div>
-            <div id="delivery-image-preview-container" style="display: none; margin-top: 0.6rem; text-align: center;">
-              <img id="delivery-image-preview" src="" alt="Preview Nota" style="max-height: 160px; max-width: 100%; border-radius: 8px; border: 1px solid var(--border-color); box-shadow: 0 2px 6px rgba(0,0,0,0.1);">
-            </div>
+            <label><span>Tanggal datang</span><input type="date" id="delivery-date"></label>
+            <label><span>No. nota</span><input type="text" id="delivery-invoice-no" placeholder="Misal: INV-0901"></label>
           </div>
 
+          <!-- 2. BARANG -->
+          <h4 class="nota-langkah"><span>2</span>Barang apa saja yang datang?</h4>
+          <div style="display: flex; gap: 0.5rem; margin-bottom: 0.65rem;">
+            <div style="flex: 1; min-width: 0; position: relative;">
+              <input type="text" id="delivery-barcode-input" placeholder="🔍 Cari nama atau scan barcode barang..." autocomplete="off" oninput="filterDeliveryBarcodeSearch()" onkeydown="handleDeliveryBarcodeKeyDown(event)">
+              <div class="floating-results" id="delivery-floating-results"></div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="openCameraScanner('delivery')" title="Scan barcode memakai kamera" aria-label="Scan barcode memakai kamera" style="padding: 0.45rem 0.8rem;">📷</button>
+          </div>
+          <table style="border-collapse: collapse;" id="delivery-items-table">
+            <tbody id="delivery-items-tbody">
+              <!-- Kartu barang dinamis -->
+            </tbody>
+          </table>
+          <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1.25rem;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="addDeliveryItemRow()" style="font-weight: 700; padding: 0.45rem 0.85rem;">+ Tambah Barang</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="bagiTotalBorongan()" title="Hanya tahu total semua barang? Aplikasi yang membagi modal per pcs-nya" style="font-weight: 600; padding: 0.45rem 0.85rem;">🧮 Cuma tahu total semuanya</button>
+          </div>
+
+          <!-- 3. PEMBAYARAN -->
+          <h4 class="nota-langkah"><span>3</span>Sudah dibayar?</h4>
+          <select id="delivery-pay-status" onchange="onDeliveryPayStatusChanged()" style="display: none;" aria-hidden="true" tabindex="-1">
+            <option value="Lunas">Lunas</option>
+            <option value="Tempo">Tempo</option>
+          </select>
+          <div class="nota-bayar">
+            <button type="button" id="nota-bayar-lunas" onclick="pilihBayarNota('Lunas')"><b>✓ Sudah Dibayar</b><small>Lunas sekarang</small></button>
+            <button type="button" id="nota-bayar-tempo" onclick="pilihBayarNota('Tempo')"><b>🕒 Bayar Nanti</b><small>Tagihan / tempo</small></button>
+          </div>
+          <div class="nota-grid" style="margin-bottom: 1rem;">
+            <label id="delivery-tempo-due-group" style="display: none;"><span>Jatuh tempo</span><input type="date" id="delivery-due-date"></label>
+            <label id="delivery-tempo-paid-group" style="display: none;"><span>Dibayar dulu / DP (Rp)</span><input type="text" inputmode="numeric" id="delivery-paid-amount" placeholder="0" oninput="formatRupiahInput(this); calculateDeliveryGrandTotal()"></label>
+            <label id="delivery-fund-source-group" style="grid-column: span 2;"><span>Uangnya dari mana?</span>
+              <select id="delivery-fund-source">
+                <option value="dana_lain" selected>Uang lain (bukan dari laci kasir)</option>
+                <option value="saldo_penjualan">Uang laci kasir</option>
+              </select>
+            </label>
+          </div>
+          <div id="delivery-tempo-balance-info" style="display: none; margin: -0.35rem 0 1rem; font-size: 0.88rem; font-weight: 700; color: #dc2626;">
+            Sisa tagihan: <span id="delivery-remaining-balance-display">Rp 0</span>
+          </div>
+
+          <!-- RETUR (hanya tampil bila sales ini punya retur yang belum dipotong) -->
+          <div id="delivery-return-deduction-card" style="display: none; padding: 0.8rem; background: rgba(239, 68, 68, 0.04); border: 1.5px dashed rgba(239, 68, 68, 0.35); border-radius: 10px; margin-bottom: 1rem;">
+            <div style="font-weight: 700; font-size: 0.88rem; margin-bottom: 0.4rem; color: #dc2626;">🔄 Potong retur dari tagihan ini? <span id="delivery-pending-returns-badge" style="font-weight: 600; font-size: 0.78rem;"></span></div>
+            <div id="delivery-return-checkbox-list" style="max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.85rem;"></div>
+          </div>
+
+          <!-- LAIN-LAIN -->
+          <details id="nota-lain" class="nota-lain">
+            <summary>Diskon nota, PPN, foto, dan catatan <span id="nota-lain-ringkas"></span></summary>
+            <div class="nota-grid">
+              <label><span>Diskon seluruh nota</span>
+                <span class="nota-gabung">
+                  <input type="text" inputmode="decimal" id="delivery-discount" placeholder="0" oninput="if (document.getElementById('delivery-discount-type').value === 'rp') formatRupiahInput(this); calculateDeliveryGrandTotal()">
+                  <select id="delivery-discount-type" onchange="document.getElementById('delivery-discount').value = ''; calculateDeliveryGrandTotal()" aria-label="Jenis diskon nota" style="flex: 0 0 66px;"><option value="rp">Rp</option><option value="persen">%</option></select>
+                </span>
+              </label>
+              <div><span>PPN</span>
+                <span class="nota-gabung" style="align-items: center;">
+                  <label style="flex: 1; display: flex; align-items: center; gap: 0.4rem; padding: 0 0.6rem; font-size: 0.85rem; cursor: pointer;"><input type="checkbox" id="delivery-has-ppn" checked onchange="toggleDeliveryPpnMode()" style="width: 17px; height: 17px;"> Harga belum termasuk PPN</label>
+                  <input type="number" id="delivery-ppn-percent" value="11" min="0" max="100" step="0.5" oninput="onDeliveryPpnPercentChanged()" aria-label="Persen PPN" style="flex: 0 0 62px;">
+                </span>
+              </div>
+              <label id="delivery-discount-hpp-label" style="display: none; grid-column: 1 / -1; align-items: center; gap: 0.4rem; font-size: 0.8rem; cursor: pointer;"><input type="checkbox" id="delivery-discount-hpp" checked onchange="calculateDeliveryGrandTotal()" style="width: 16px; height: 16px;"> Diskon nota ikut mengurangi modal per pcs</label>
+              <label style="grid-column: 1 / -1;"><span>Catatan (hadiah, janji sales, dll.)</span><input type="text" id="delivery-bonus-info" placeholder="Boleh kosong. Barang gratis isi di kolom Bonus pada barangnya."></label>
+              <div style="grid-column: 1 / -1;"><span>Foto nota</span>
+                <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+                  <input type="url" id="delivery-image-url" placeholder="Terisi otomatis setelah upload" oninput="previewDeliveryImage(this.value)" style="flex: 1; min-width: 160px; width: auto;">
+                  <label class="btn btn-primary btn-sm" style="display: inline-flex; align-items: center; padding: 0.5rem 0.9rem; font-weight: 700; cursor: pointer; margin: 0; background: #059669; border-color: #059669; color: #fff;">
+                    <span id="btn-delivery-upload-label" style="margin: 0; color: #fff; font-size: 0.85rem;">📁 Upload Foto</span>
+                    <input type="file" accept="image/*" style="display: none;" onchange="handleImageFileUpload(this, 'delivery-image-url', previewDeliveryImage, 'btn-delivery-upload-label')">
+                  </label>
+                </div>
+                <div id="delivery-image-preview-container" style="display: none; margin-top: 0.6rem; text-align: center;">
+                  <img id="delivery-image-preview" src="" alt="Foto nota" style="max-height: 160px; max-width: 100%; border-radius: 8px; border: 1px solid var(--border-color);">
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
 
         <!-- FOOTER TETAP MUNCUL DI BAWAH -->
-        <div class="modal-footer flex-end" style="flex-shrink: 0; padding: 1rem 1.25rem; border-top: 1px solid var(--border-color); background: var(--bg-surface-elevated); display: flex; justify-content: flex-end; gap: 0.6rem; z-index: 5;">
+        <div class="modal-footer flex-end" style="flex-shrink: 0; padding: 1rem 1.25rem; border-top: 1px solid var(--border-color); background: var(--bg-surface-elevated); display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 0.6rem; z-index: 5;">
+          <div style="margin-right: auto; line-height: 1.25;">
+            <div style="font-size: 0.76rem; color: var(--text-muted);">Total yang harus dibayar</div>
+            <div id="delivery-grand-total-display" style="font-size: 1.35rem; font-weight: 800; color: var(--color-primary);">Rp 0</div>
+            <div id="delivery-total-rincian" style="font-size: 0.74rem; color: var(--text-muted);"></div>
+          </div>
           <button type="button" class="btn btn-secondary" onclick="closeSalesDeliveryModal()" style="padding: 0.6rem 1.2rem; font-weight: 600;">Batal</button>
           <button type="submit" class="btn btn-success" style="display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.6rem 1.4rem; font-weight: 700; box-shadow: 0 2px 8px rgba(16,185,129,0.25);">
-            <span>✓ Simpan Nota &amp; Update Stok</span>
+            <span>✓ Simpan &amp; Tambah Stok</span>
           </button>
         </div>
       </form>
@@ -5581,7 +5553,7 @@
             <span style="position: absolute; left: 0.85rem; top: 50%; transform: translateY(-50%); font-weight: 700; color: var(--text-muted);">Rp</span>
             <input type="text" id="login-modal-awal-input" placeholder="100.000" onkeyup="formatRupiahInput(this)" class="form-control" style="width: 100%; padding: 0.55rem 0.85rem 0.55rem 2.4rem; border-radius: 8px; border: 1px solid var(--border-color); font-size: 1rem; font-weight: 700;">
           </div>
-          <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.25rem;">Uang kembalian yang diterima saat serah terima laci.</div>
+          <div id="login-info-titipan" style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.25rem;">Hitung uang yang ada di laci saat mulai kerja.</div>
         </div>
 
         <!-- PIN Input & Virtual Numpad -->
@@ -5641,7 +5613,7 @@
 
         <div class="form-group" style="margin-bottom: 1.25rem;">
           <label for="recovery-new-pin-input" style="font-size: 0.85rem; font-weight: 700;">PIN Baru yang Diinginkan (4-6 Digit):</label>
-          <input type="password" id="recovery-new-pin-input" maxlength="6" placeholder="Contoh: 1234" class="form-control" style="width: 100%; padding: 0.55rem; border: 1px solid var(--border-color); border-radius: 6px; font-family: monospace; letter-spacing: 2px;">
+          <input type="password" id="recovery-new-pin-input" inputmode="numeric" autocomplete="new-password" maxlength="6" placeholder="Contoh: 1234" class="form-control" style="width: 100%; padding: 0.55rem; border: 1px solid var(--border-color); border-radius: 6px; font-family: monospace; letter-spacing: 2px;">
         </div>
 
         <button type="button" class="btn btn-primary" onclick="resetOwnerPinWithMasterKey()" style="width: 100%; padding: 0.65rem; font-weight: 700; margin-bottom: 1rem;">
@@ -5674,7 +5646,7 @@
         </div>
         <div class="form-group" style="margin-bottom: 1rem;">
           <label for="edit-staff-pin-input">Ubah PIN (Kosongkan jika tidak ingin ganti PIN)</label>
-          <input type="password" id="edit-staff-pin-input" maxlength="6" placeholder="Ketik PIN baru" class="form-control" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-family: monospace; letter-spacing: 2px;">
+          <input type="password" id="edit-staff-pin-input" inputmode="numeric" autocomplete="new-password" maxlength="6" placeholder="Ketik PIN baru" class="form-control" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border-color); border-radius: var(--border-radius-sm); font-family: monospace; letter-spacing: 2px;">
         </div>
         <div class="form-group" style="margin-bottom: 1rem;">
           <label for="edit-staff-shift-select">Jadwal Shift Kerja</label>
@@ -5741,10 +5713,10 @@
             <input type="checkbox" id="edit-perm-expenses"> Biaya Operasional / Kas Kecil
           </label>
           <label style="font-size: 0.9rem; display: flex; align-items: center; gap: 0.5rem; cursor: pointer; color: #dc2626;">
-            <input type="checkbox" id="edit-perm-delete-tx"> Izin Hapus Riwayat Transaksi <span style="font-size:0.75rem; color:#ef4444; font-weight:700;">(Berbahaya)</span>
+            <input type="checkbox" id="edit-perm-edit-tx"> Izin Edit Transaksi <span style="font-size:0.75rem; color:var(--text-muted);">(tanpa ini, edit butuh PIN Owner)</span>
           </label>
           <label style="font-size: 0.9rem; display: flex; align-items: center; gap: 0.5rem; cursor: pointer; color: #dc2626;">
-            <input type="checkbox" id="edit-perm-edit-price"> Izin Ubah Harga Jual Manual di Kasir POS
+            <input type="checkbox" id="edit-perm-delete-tx"> Izin Hapus Riwayat Transaksi <span style="font-size:0.75rem; color:#ef4444; font-weight:700;">(Berbahaya)</span>
           </label>
         </div>
 
@@ -7446,7 +7418,7 @@
     </div>
   </div>
 
-  <script src="app.js?v=6.7"></script>
+  <script src="app.js?v=7.0"></script>
 
   <!-- MODAL: DAFTAR DETAIL STATUS KLAIM VOUCHER SPESIFIK -->
   <div class="modal-overlay" id="voucher-claim-detail-modal" style="display: none; z-index: 100060;">

@@ -1,6 +1,6 @@
 {
-  "version": "1.2.1",
-  "releaseName": "v1.2.1",
-  "releasedAt": "2026-12-25",
-  "description": "Kasir jauh lebih cepat: penjualan & perubahan stok tidak lagi membuat aplikasi tersendat, aplikasi dibuka lebih cepat (riwayat transaksi dimuat bertahap), kartu Modal di Laci & info E-wallet di Analisis, pembayaran Debit tidak dihitung sebagai uang laci, keamanan patch bertanda tangan digital, serta perbaikan bug keranjang jeda dan antrean offline."
+  "version": "1.2.5",
+  "releaseName": "v1.2.5",
+  "releasedAt": "2026-12-31",
+  "description": "Fitur shift, PIN, dan serah terima uang diperbaiki. Edit nota sales tidak lagi mengubah stok yang sudah terjual, anggota bernama sama tidak tertukar, izin edit transaksi terpisah, label dan struk lebih rapi. Penerimaan nota menghitung diskon, borongan, dan modal per pcs otomatis, serta input sales massal dari Excel."
 }

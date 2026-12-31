@@ -8,9 +8,20 @@
 // (antrean & transaksi bisa hilang). Tab kedua dikunci dan tidak bisa
 // menyimpan data, sampai user memilih "Pakai di tab ini".
 // ==========================================================================
+// Pengguna boleh mematikan kunci ini (Pengaturan > "Izinkan kasir dibuka di beberapa tab"), tapi hanya jika
+// toko memakai Cloud: tiap tab lalu saling menyamakan data lewat cloud, sama seperti dua komputer kasir.
+// Tanpa Cloud kunci tetap menyala, karena tab yang satu akan menimpa penjualan tab lainnya.
+function bolehBanyakTab() {
+  try {
+    return !window.desktopAPI && !!(navigator.locks && navigator.locks.query) && localStorage.getItem('kasir_banyak_tab') === '1' &&
+      JSON.parse(localStorage.getItem('kasir_app_config') || '{}').enableCloudSync === true;
+  } catch (e) { return false; }
+}
+
 (function setupSingleTabLock() {
   if (typeof window === 'undefined' || window.desktopAPI) return; // Desktop memakai kunci di main.js
   if (typeof BroadcastChannel === 'undefined') return;
+  if (bolehBanyakTab()) return;
 
   const CHANNEL = 'tokosahil-kasir-tab-lock';
   const TAKEOVER_FLAG = 'kasir_tab_takeover';
@@ -54,7 +65,7 @@
             '<h2 style="margin:0 0 0.5rem;font-size:1.15rem;color:#0f172a;">Kasir sudah terbuka di tab lain</h2>' +
             '<p id="tab-lock-message" style="margin:0 0 1.25rem;color:#475569;font-size:0.92rem;line-height:1.5;"></p>' +
             '<button type="button" id="tab-lock-takeover" class="btn btn-primary" style="width:100%;padding:0.75rem;font-weight:700;">Pakai kasir di tab ini</button>' +
-            '<p style="margin:0.85rem 0 0;color:#94a3b8;font-size:0.78rem;">Tab lain akan dikunci agar data tidak saling menimpa.</p>' +
+            '<p style="margin:0.85rem 0 0;color:#94a3b8;font-size:0.78rem;">Tab lain akan dikunci agar data tidak saling menimpa.<br>Perlu beberapa tab sekaligus? Nyalakan di Pengaturan &rarr; Pengaturan Sistem Aplikasi.</p>' +
           '</div>';
         document.body.appendChild(ov);
         ov.querySelector('#tab-lock-takeover').addEventListener('click', () => {
@@ -459,7 +470,7 @@ function saveCustomVouchersLocally() {
   localStorage.setItem('kasir_custom_vouchers', JSON.stringify(customVouchers));
   if (firebaseDb && typeof getStorePath === 'function') {
     try {
-      firebaseDb.ref(getStorePath('customVouchers')).set(customVouchers).catch(err => {
+      firebaseDb.ref(getStorePath('customVouchers')).set(JSON.parse(JSON.stringify(customVouchers))).catch(err => {
         console.warn('⚠️ Gagal sync customVouchers ke cloud:', err.message);
       });
     } catch (e) {
@@ -469,10 +480,10 @@ function saveCustomVouchersLocally() {
 }
 
 // Cek apakah voucher custom aktif pada tanggal/waktu tertentu
-function isCustomVoucherActive(v, targetDateStr = getLocalISODate()) {
+function isCustomVoucherActive(v, targetDateStr = getLocalISODate().slice(0, 10)) {
   if (!v) return false;
   if (v.tipeKadaluarsa === 'tanpa_kadaluarsa' || !v.tanggalKadaluarsa) return true;
-  return v.tanggalKadaluarsa >= targetDateStr;
+  return String(v.tanggalKadaluarsa).slice(0, 10) >= String(targetDateStr).slice(0, 10); // masih berlaku sampai akhir hari terakhir
 }
 
 // Ambil semua alokasi voucher custom milik seorang anggota tertentu
@@ -488,7 +499,8 @@ function getCustomerCustomVouchers(customer) {
     v.allocations.forEach(alloc => {
       const aId = String(alloc.anggotaId || '');
       const aName = String(alloc.anggotaNama || '').toLowerCase().trim();
-      if (aId === custId || aId === custCode || (aName && aName === custName)) {
+      const milikOrangLain = aId && customers.some(c => c && c !== customer && (String(c.id) === aId || String(c.kode_anggota || '') === aId));
+      if (aId === custId || aId === custCode || (aName && aName === custName && !milikOrangLain)) {
         results.push({
           voucherId: v.id,
           namaVoucher: v.namaVoucher,
@@ -642,7 +654,13 @@ function escapeJsQuotes(str) {
   if (!str) return '';
   return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
 }
-let cart = safeJsonParse('kasir_active_cart', []);
+// Saat beberapa tab diizinkan, tiap tab punya keranjang sendiri. Kalau dipakai bersama, keranjang yang sama bisa terjual dua kali.
+const gudangKeranjang = bolehBanyakTab() ? sessionStorage : localStorage;
+const bacaKeranjang = (k, bawaan) => { try { const v = JSON.parse(gudangKeranjang.getItem(k)); return v === null || v === undefined ? bawaan : v; } catch (e) { return bawaan; } };
+let editKasir = bacaKeranjang('kasir_edit_tx', null); // { id, diskon, diskonInput }
+if (!editKasir || !editKasir.id) editKasir = null;
+let cart = bacaKeranjang('kasir_active_cart', []);
+if (!Array.isArray(cart)) cart = [];
 let lastTransactionChange = null;
 let heldCarts = safeJsonParse('kasir_held_carts', []);
 // Antrean transaksi yang gagal terkirim ke cloud (dikirim ulang otomatis saat online)
@@ -711,7 +729,7 @@ let currentUserRole = localStorage.getItem('kasir_current_user_role') || 'owner'
 let staffAccounts = safeJsonParse('kasir_staff_accounts', [
   {
     name: 'Kasir Utama',
-    pin: '1111',
+    pin: '1234',
     permissions: {
       pos: true,
       transactions: true,
@@ -722,13 +740,14 @@ let staffAccounts = safeJsonParse('kasir_staff_accounts', [
       settings: false,
       opname: false,
       expenses: false,
+      editTx: false,
       deleteTx: false,
       editPrice: false
     }
   },
   {
     name: 'Kasir Shift 2',
-    pin: '2222',
+    pin: '1234',
     permissions: {
       pos: true,
       transactions: true,
@@ -739,6 +758,7 @@ let staffAccounts = safeJsonParse('kasir_staff_accounts', [
       settings: false,
       opname: false,
       expenses: false,
+      editTx: false,
       deleteTx: false,
       editPrice: false
     }
@@ -847,9 +867,22 @@ async function initFirebase() {
       }
     }
 
+    // Pemeriksaan lisensi menunggu internet. Jika 5 detik belum tersambung, pakai riwayat dari salinan perangkat
+    if (cloudDipakai()) setTimeout(() => { if (!txCloudMulai) muatRiwayatSalinan(); }, 5000);
+
+    // Isi cloud pernah terdeteksi hilang dan belum diputuskan pemilik toko: tetap berjalan dari data komputer ini
+    const tertahan = safeJsonParse('kasir_cloud_ditahan', null);
+    cloudDitahan = null;
+    if (tertahan && tertahan.apa && tertahan.lic === currentLicenseKey && cloudDipakai()) {
+      tahanCloud(tertahan);
+      updateSyncStatus('offline', 'Mode Offline (cloud ditahan)');
+      return false;
+    }
+
     // CEK VALIDITAS LISENSI LANGGANAN BULANAN (Rp 50.000 / Bulan)
     const isLicenseValid = await checkSubscriptionLicense();
     if (!isLicenseValid) {
+      if (cloudDipakai()) muatRiwayatSalinan();
       // Lisensi kedaluwarsa: Blokir operasi cloud, TETAPI tetap tampilkan panel
       // agar pengguna bisa melihat status lisensi, input nama toko / kode lisensi,
       // dan melihat tagihan pembayaran.
@@ -858,7 +891,10 @@ async function initFirebase() {
         fbUnsubscribes.forEach(unsub => unsub());
         fbUnsubscribes = [];
       }
-      firebaseDb = null;
+      // Lisensi habis / cloud menolak: berjalan seperti saat internet mati, supaya SEMUA perubahan
+      // (bukan hanya penjualan) tersimpan di kotak keluar dan terkirim setelah aktif lagi
+      if (cloudDipakai() && Hemat.canQueue() && !(currentLicenseData && currentLicenseData.status === 'unregistered')) tahanCloud('lisensi');
+      else firebaseDb = null;
 
       // TETAP biarkan checkbox dan panel terbuka (jangan disable/sembunyikan)
       // supaya pengguna bisa input nama toko & melihat info tagihan
@@ -1055,6 +1091,7 @@ async function saveLicenseKey() {
   const isDifferentLicense = (oldLicenseKey && oldLicenseKey !== val);
 
   if (isDifferentLicense) {
+    localStorage.setItem('kasir_cloud_ikuti', String(Date.now() + 30 * 60000)); // toko lain: jumlah datanya memang berbeda
     const confirmSwitch = (await showAppConfirm(`Anda berganti dari lisensi "${oldLicenseKey}" ke lisensi toko baru "${val}".\n\nApakah Anda ingin mengosongkan riwayat transaksi & rak lokal untuk toko baru ini agar data toko sebelumnya tidak ikut terunggah?`));
     if (confirmSwitch) {
       transactions = [];
@@ -1110,7 +1147,7 @@ async function hashSecretStr(str) {
   const buf = await crypto.subtle.digest('SHA-256', enc);
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
-const DEV_MASTER_HASH = "c7e9988d0ac79f466bf33b7bc5a8e31ebad2fe1f6e17c78919f5717acce44230"; // SHA256 dari 998877
+const DEV_MASTER_HASH = "c702dc69b62d4631351df8b1eb811ad907238cdb59b0758f8ec39af733acc1a8"; // ganti lewat GANTI_MASTER_KEY.bat, jangan tulis kunci aslinya di sini
 
 async function promptDeveloperSecretKey() {
   const modal = document.getElementById('dev-secret-modal');
@@ -1488,6 +1525,17 @@ const Hemat = (() => {
     obQueue = p.catch(() => {}); return p;
   };
   const saveOp = (op) => ob('readwrite', st => { const c = { ...op }; if (c.n === undefined) delete c.n; return st.put(c); }).then(n => { op.n = n; });
+  // Beberapa tab memakai kotak keluar yang sama. Tiap catatan hanya boleh dikirim oleh satu tab: pembuatnya,
+  // atau tab lain yang mengambil alih setelah tab pembuatnya ditutup. Kalau tidak, stok bisa berkurang dua kali.
+  const BANYAK_TAB = bolehBanyakTab();
+  if (BANYAK_TAB) navigator.locks.request('kasir-tab-' + DEV, () => new Promise(() => {}));
+  const pemilikOp = (r) => r.own || String(r.id).slice(0, DEV.length);
+  const ambilOpYatim = (lic, punya) => navigator.locks.request('kasir-ambil-alih', async () => {
+    const hidup = new Set((await navigator.locks.query()).held.map(l => l.name));
+    const rows = (await ob('readonly', st => st.getAll())).filter(r => r.lic === lic && !punya.has(r.id) && pemilikOp(r) !== DEV && !hidup.has('kasir-tab-' + pemilikOp(r)));
+    for (const r of rows) { r.own = DEV; await saveOp(r); }
+    return rows;
+  });
   const dropOp = (o, op) => { o.ops.delete(op.id); o.inflight.delete(op.id); return obQueue.then(() => op.n === undefined ? null : ob('readwrite', st => st.delete(op.n))).catch(() => {}); };
   const waiting = (o) => Array.from(o.ops.values()).filter(op => !o.inflight.has(op.id) && !op.bad);
 
@@ -1610,13 +1658,23 @@ const Hemat = (() => {
     if (!install()) return [];
     const o = { db, lic, ops: new Map(), inflight: new Set(), waiters: new Map(), shown: new Map(), keys: new Map(), connected: false, ready: false, timer: null, flushing: null, off: () => {} };
     let rows;
-    try { rows = await withTimeout(ob('readonly', st => st.getAll()), 6000); }
+    try {
+      if (BANYAK_TAB) {
+        // Tab yang baru dimuat ulang bisa sesaat masih terlihat hidup, jadi dicek dua kali
+        rows = await withTimeout(ambilOpYatim(lic, new Set()), 6000);
+        await new Promise(res => setTimeout(res, 400));
+        rows = rows.concat(await withTimeout(ambilOpYatim(lic, new Set(rows.map(r => r.id))), 6000));
+      } else rows = await withTimeout(ob('readonly', st => st.getAll()), 6000);
+    }
     catch (e) { console.warn('[Offline] kotak keluar tidak tersedia di perangkat ini:', e.message); return []; }
     rows.filter(r => r.lic === lic).forEach(r => o.ops.set(r.id, r));
     (localProducts() || []).forEach(p => { if (p && p.id !== undefined) { o.shown.set(String(p.id), p.stok); o.keys.set(String(p.id), Object.keys(p)); } });
     const c = db.ref('.info/connected');
     const on = x => { o.connected = !!x.val(); if (o.connected) scheduleFlush(o, 500); };
-    c.on('value', on); const iv = setInterval(() => { if (waiting(o).length) scheduleFlush(o, 0); }, 30000);
+    c.on('value', on); const iv = setInterval(async () => {
+      if (BANYAK_TAB) { try { (await ambilOpYatim(lic, new Set(o.ops.keys()))).forEach(r => o.ops.set(r.id, r)); } catch (e) {} }
+      if (O === o && waiting(o).length) scheduleFlush(o, 0);
+    }, 30000);
     o.off = () => { c.off('value', on); clearInterval(iv); };
     O = o;
     try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
@@ -1749,7 +1807,16 @@ if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined
       } catch (e) { ann = null; }
       if (!ann) {
         const o = O;
-        if (plain && o && !o.connected && Object.keys(updates).length && Object.keys(updates).every(p => p.startsWith(`stores/${o.lic}/`)) && !JSON.stringify(updates).includes('".sv"')) return enqueue(o, updates);
+        if (plain && o && Object.keys(updates).length && Object.keys(updates).every(p => p.startsWith(`stores/${o.lic}/`)) && !JSON.stringify(updates).includes('".sv"')) {
+          if (!o.connected || waiting(o).length > 0) return enqueue(o, updates);
+          // Pengeluaran, shift, anggota, voucher, dll.: simpan dulu sampai cloud mengonfirmasi (aplikasi bisa tertutup / putus di tengah kirim)
+          const op = makeOp(o, updates); o.ops.set(op.id, op); o.inflight.add(op.id); saveOp(op).catch(() => {});
+          return orig.update.call(this.root, updates).then(r => { dropOp(o, op); return r; }, e => {
+            const habis = typeof currentLicenseData === 'object' && currentLicenseData && currentLicenseData.expired_at && new Date(currentLicenseData.expired_at) < new Date();
+            if (habis && /permission/i.test(String(e && (e.code || e.message)))) { o.inflight.delete(op.id); showPending(o); } else dropOp(o, op);
+            throw e;
+          });
+        }
         return orig[name].apply(this, args);
       }
       return write(this.root, updates, ann);
@@ -1766,12 +1833,40 @@ if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined
   const alive = (s) => S === s;
 
   // Ambil satu data terbaru dari cloud, simpan, lalu teruskan ke aplikasi
+  // Data yang tidak ada lagi di cloud dikumpulkan sebentar. Kalau banyak sekaligus, hitung dulu isi cloud:
+  // penghapusan wajar diikuti, tetapi cloud yang terhapus/kosong TIDAK boleh ikut mengosongkan komputer ini.
+  const shallowKeys = async (s, node) => {
+    const u = new URL(s.db.app.options.databaseURL);
+    u.pathname = `/stores/${encodeURIComponent(s.lic)}/${node}.json`; u.searchParams.set('shallow', 'true');
+    const r = await fetch(u.toString()); if (!r.ok) throw new Error('isi cloud tidak bisa diperiksa');
+    return Object.keys((await r.json()) || {});
+  };
+  const antreHilang = { p: null, t: null };
+  function bolehHilang(s, kind, id) {
+    let q = antreHilang[kind];
+    if (!q || q.s !== s) {
+      q = antreHilang[kind] = { s, ids: [] };
+      q.hasil = new Promise(res => setTimeout(async () => {
+        if (antreHilang[kind] === q) antreHilang[kind] = null;
+        const asing = q.ids.filter(x => !(kind === 't' && typeof recentlyDeletedTxIds !== 'undefined' && recentlyDeletedTxIds.has(x)));
+        if (asing.length <= 20) { res(true); return; }
+        try {
+          const cloud = (await shallowKeys(s, kind === 'p' ? 'products' : 'transactions')).length;
+          res(!cloudMencurigakan(kind === 'p' ? 'produk' : 'transaksi', cloud, (await mKeys(s, kind)).length));
+        } catch (e) { console.warn('[Hemat] penghapusan ditunda:', e.message); s.failed = true; res(false); }
+      }, 1200));
+    }
+    q.ids.push(id);
+    return q.hasil;
+  }
+
   async function fetchOne(s, kind, id, sink) {
     s.busy++;
     try {
       const val = kind === 'p' ? await readSettled(s, id, `products/${id}`) : (await refOf(s, `transactions/${id}`).once('value')).val();
       if (!alive(s)) return;
-      if (val && typeof val === 'object') mPut(s, kind, id, clone(val)); else mDel(s, kind, id);
+      if (val && typeof val === 'object') mPut(s, kind, id, clone(val));
+      else { if (!(await bolehHilang(s, kind, id)) || !alive(s)) return; mDel(s, kind, id); }
       if (sink) sink(id, val); else if (kind === 'p') s.cb.onProd(id, val); else s.cb.onTx(id, val);
     } catch (e) {
       s.failed = true; // jangan majukan penanda waktu; akan diulang saat aplikasi dibuka lagi
@@ -1898,6 +1993,7 @@ if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined
       const val = kind === 'p' ? await readAllProducts(s) : (await refOf(s, 'transactions').once('value')).val() || {};
       if (!alive(s)) return;
       const map = new Map(); Object.keys(val).forEach(k => { if (val[k] && typeof val[k] === 'object') map.set(k, val[k]); });
+      if (cloudMencurigakan(kind === 'p' ? 'produk' : 'transaksi', map.size, kind === 'p' ? products.length : transactions.filter(t => t && !recentlyDeletedTxIds.has(t.id)).length)) return;
       await mReplace(s, kind, map);
       s.meta[kind + 'Ready'] = true; s.meta[kind + 'FullAt'] = t0; await saveMeta(s);
       if (!alive(s)) return;
@@ -1921,6 +2017,7 @@ if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined
       const val = await readAllProducts(s);
       if (!alive(s)) return;
       map = new Map(); Object.keys(val).forEach(k => { if (val[k] && typeof val[k] === 'object') map.set(k, val[k]); });
+      if (!s.initReload.p && cloudMencurigakan('produk', map.size, products.length)) return;
       s.pInit = map;
       await mReplace(s, 'p', map); s.meta.pReady = true; s.meta.pFullAt = t0;
     } else {
@@ -2011,6 +2108,7 @@ if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined
     if (s.initReload.t) {
       const val = (await refOf(s, 'transactions').once('value')).val() || {};
       if (!alive(s)) return;
+      if (cloudMencurigakan('transaksi', Object.keys(val).length, map.size)) return;
       map.forEach((v, k) => { if (!val[k]) gone.push(k); });
       map = new Map(); Object.keys(val).forEach(k => { if (val[k] && typeof val[k] === 'object') map.set(k, val[k]); });
       s.tInit = map; await mReplace(s, 't', map); s.meta.tFullAt = t0;
@@ -2045,11 +2143,9 @@ if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined
     s.busy++;
     try {
       const mine = await mKeys(s, 't');
-      const u = new URL(s.db.app.options.databaseURL);
-      u.pathname = `/stores/${encodeURIComponent(s.lic)}/transactions.json`; u.searchParams.set('shallow', 'true');
-      const r = await fetch(u.toString()); if (!r.ok || !alive(s)) return;
-      const cloud = new Set(Object.keys((await r.json()) || {})); const have = new Set(mine);
+      const cloud = new Set(await shallowKeys(s, 'transactions')); if (!alive(s)) return; const have = new Set(mine);
       const missing = Array.from(cloud).filter(k => !have.has(k));
+      if (cloudMencurigakan('transaksi', mine.filter(k => cloud.has(k)).length, mine.length)) return;
       if (missing.length > 3000) { reloadAll(s, 't'); return; }
       mine.forEach(k => { if (!cloud.has(k)) { mDel(s, 't', k); s.cb.onTx(k, null); } });
       await fetchMany(s, 't', missing);
@@ -2128,6 +2224,18 @@ if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined
       return list.map(p => { if (!p) return p; const id = String(p.id), d = inc.get(id); const r = d && typeof p.stok === 'number' ? { ...p, stok: p.stok + d } : p; const was = o.shown.get(id); if (r.stok !== undefined) o.shown.set(id, r.stok); if ('nama' in r) o.keys.set(id, Object.keys(r)); return typeof cur === 'number' && typeof was === 'number' && typeof r.stok === 'number' && cur !== was ? { ...r, stok: r.stok + cur - was } : r; });
     },
     gone(id) { if (O) O.shown.delete(String(id)); },
+    online: () => !!O && O.connected,
+    // Unggah ulang data utuh (pemulihan): kirim angka stok apa adanya, bukan selisih terhadap isi cloud
+    kirimUtuh() { if (O) { O.shown.clear(); O.keys.clear(); } },
+    // Seluruh riwayat dari salinan di perangkat ini, tanpa internet. null jika salinannya tidak lengkap/terlalu lama
+    async mirrorTx(lic) {
+      const meta = (await withTimeout(io(['meta'], 'readonly', tx => ({ __req: tx.objectStore('meta').get(lic) })), 6000)) || {};
+      if (!meta.tReady) return null; // tanpa batas umur: cloud bisa saja mati berbulan-bulan
+      const m = await mLoad({ lic }, 't');
+      // Perubahan offline yang belum terkirim lebih baru daripada salinan
+      if (O && O.lic === lic) O.ops.forEach(op => Object.keys(op.set).forEach(p => { const x = /\/transactions\/([^/]+)$/.exec(p); if (x) { if (op.set[p]) m.set(x[1], op.set[p]); else m.delete(x[1]); } }));
+      return Array.from(m, ([id, v]) => ({ ...v, id: v.id || id }));
+    },
     // Mengembalikan 'full' (produk & transaksi dari salinan lokal), 'first' (transaksi belum punya salinan), atau null (tidak didukung)
     async start(db, lic, cb) {
       this.stop();
@@ -2164,6 +2272,169 @@ if (rest === 'kuota_diskon') marks[`${D}p/${id}/${dev}_s/k`] = val === undefined
 })();
 window.Hemat = Hemat;
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// KELENGKAPAN RIWAYAT DI PERANGKAT INI
+// localStorage hanya memuat 300 transaksi terbaru. Supaya riwayat (dan file cadangan) tetap lengkap walau
+// kuota cloud habis / internet putus, sisanya diambil dari salinan Hemat; toko yang memang tanpa cloud
+// memakai Arsip di bawah ini.
+// ═══════════════════════════════════════════════════════════════════════════════
+let txCloudMulai = false;   // data cloud sudah/ sedang dimuat pada sesi ini
+let txDariSalinan = false;  // riwayat lengkap sudah dimuat dari penyimpanan perangkat
+const cloudDipakai = () => !!(appConfig.enableCloudSync && fbConfig && fbConfig.projectId && currentLicenseKey && currentLicenseKey !== 'DEFAULT');
+const txLengkap = () => (txCloudMulai && txHistoryState === 'full') || txDariSalinan;
+
+function gabungRiwayat(list) {
+  const have = new Set(transactions.map(t => t && t.id));
+  const extra = list.filter(t => t && t.id && !have.has(t.id) && !recentlyDeletedTxIds.has(t.id));
+  if (!extra.length) return;
+  transactions = transactions.concat(extra).sort((a, b) => txTimeMs(b.waktu) - txTimeMs(a.waktu));
+  if (activeTab === 'transactions' && typeof renderTransactionsTable === 'function') renderTransactionsTable();
+  if (activeTab === 'customers' && typeof renderCustomerDebtBook === 'function') renderCustomerDebtBook();
+  if (activeTab === 'analytics' && typeof updateAnalytics === 'function') updateAnalytics();
+}
+
+// ── CLOUD DITAHAN ──
+// Dipakai jika (a) lisensi habis, atau (b) isi cloud mendadak jauh lebih sedikit daripada komputer ini.
+// Aplikasi berjalan persis seperti saat internet mati: semua perubahan masuk kotak keluar dan tidak ada yang hilang.
+let cloudDitahan = null; // null | 'lisensi' | { apa, cloud, lokal, waktu }
+function tahanCloud(alasan) {
+  cloudDitahan = alasan;
+  if (typeof alasan === 'object') alasan.lic = currentLicenseKey;
+  if (typeof alasan === 'object') localStorage.setItem('kasir_cloud_ditahan', JSON.stringify(alasan));
+  if (fbUnsubscribes && fbUnsubscribes.length) { fbUnsubscribes.forEach(u => { try { u(); } catch (e) {} }); fbUnsubscribes = []; }
+  try { firebaseDb.goOffline(); } catch (e) {}
+  muatRiwayatSalinan();
+  renderCloudDitahan();
+}
+function cloudMencurigakan(apa, cloudN, lokalN) {
+  if (lokalN < 40 || lokalN - cloudN <= 20 || cloudN >= lokalN * 0.9) return false;
+  if (Date.now() < Number(localStorage.getItem('kasir_cloud_ikuti') || 0)) return false; // pemilik sudah memilih mengikuti cloud
+  console.error(`⛔ Data ${apa} di cloud tinggal ${cloudN}, di komputer ini ${lokalN}. Sinkronisasi ditahan.`);
+  if (!cloudDitahan) setTimeout(() => tahanCloud({ apa, cloud: cloudN, lokal: lokalN, waktu: Date.now() }), 0);
+  return true;
+}
+function renderCloudDitahan() {
+  let el = document.getElementById('cloud-ditahan-banner');
+  if (!cloudDitahan || typeof cloudDitahan !== 'object') { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div'); el.id = 'cloud-ditahan-banner';
+    el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:9000;background:#7f1d1d;color:#fff;padding:0.8rem 1rem;border-radius:12px;display:flex;gap:0.75rem;align-items:center;justify-content:space-between;flex-wrap:wrap;box-shadow:0 8px 24px rgba(0,0,0,.3);font-size:0.9rem;';
+    document.body.appendChild(el);
+  }
+  const n = v => new Intl.NumberFormat('id-ID').format(v);
+  el.innerHTML = `<span style="flex:1;min-width:240px;"><b>⚠️ Data ${cloudDitahan.apa} di cloud banyak yang hilang</b> (cloud ${n(cloudDitahan.cloud)}, komputer ini ${n(cloudDitahan.lokal)}). Data di komputer ini aman dan kasir tetap bisa dipakai. Beri tahu pemilik toko.</span>
+    <button type="button" class="btn btn-sm" style="background:#fff;color:#7f1d1d;font-weight:700;" onclick="pulihkanCloudDariPerangkat()">Pulihkan Cloud dari Komputer Ini</button>
+    <button type="button" class="btn btn-sm" style="background:transparent;color:#fff;border:1px solid #fff;" onclick="ikutiCloud()">Ikuti Cloud</button>`;
+}
+// Semua data di perangkat ini, siap kirim. Riwayat & produk dipecah per 500 agar tidak ditolak karena terlalu besar.
+function susunSemuaUntukCloud() {
+  const J = v => JSON.parse(JSON.stringify(v)), P = x => getStorePath(x), out = [];
+  const pecah = (node, list) => { for (let i = 0; i < list.length; i += 500) { const u = {}; list.slice(i, i + 500).forEach(v => { if (v && v.id) u[P(node + '/' + v.id)] = J(v); }); if (Object.keys(u).length) out.push(u); } };
+  pecah('products', products || []); pecah('transactions', transactions || []);
+  const u = {};
+  (customers || []).forEach(c => { if (c && (c.id || c.no_hp)) u[P('customers/' + (c.id || c.no_hp))] = J(c); });
+  (shifts || []).forEach(x => { if (x && x.id_shift) u[P('shifts/' + x.id_shift)] = J(x); });
+  Object.entries({ bundles, expenses, staffAccounts, categories: customCategories, racks: customRacks, customVouchers, salesList, salesDeliveries, salesReturns, stockOpnames }).forEach(([k, v]) => { if (Array.isArray(v) && v.length) u[P(k)] = J(v); });
+  u[P('settings/security')] = { isStaffLoginEnabled: !!isStaffLoginEnabled, ownerPin: ownerPin || '1234', masterShiftSchedule: J(masterShiftSchedule || {}), isMultiPosEnabled: !!isMultiPosEnabled, updatedAt: new Date().toISOString() };
+  u[P('settings/labels')] = J({ shelf: labelSettings, product: productLabelSettings });
+  u[P('settings/receipt')] = J(receiptSettings); u[P('settings/appConfig')] = J(appConfig); u[P('settings/loyalty')] = J(loyaltySettings);
+  out.push(u);
+  return out;
+}
+async function kirimSemuaKeCloud() {
+  Hemat.kirimUtuh();
+  const kirim = susunSemuaUntukCloud().map(u => firebaseDb.ref('/').update(u));
+  if (Hemat.online()) await Promise.all(kirim);
+  else { kirim.forEach(k => k.catch(() => {})); await new Promise(r => setTimeout(r, 4000)); } // offline: aman di kotak keluar, dikirim nanti
+}
+async function pulihkanCloudDariPerangkat() {
+  if (isStaffLoginEnabled && currentUserRole !== 'owner') { alert('Hanya Pemilik Toko (Owner) yang bisa memulihkan cloud.'); return; }
+  if (!(await showAppConfirm(`Kirim ulang seluruh data komputer ini ke cloud?\n\n• ${products.length} produk\n• ${transactions.length} transaksi\n\nLakukan di komputer yang datanya paling lengkap.`, { title: 'Pulihkan Cloud', confirmText: 'Ya, Kirim ke Cloud' }))) return;
+  await muatRiwayatSalinan();
+  exportFullDatabaseJSON(false, { awalan: 'sebelum-pulihkan-cloud-', sebagian: !txLengkap() });
+  try { firebaseDb.goOnline(); } catch (e) {}
+  for (let i = 0; i < 30 && !Hemat.online(); i++) await new Promise(r => setTimeout(r, 500));
+  if (!Hemat.online()) { try { firebaseDb.goOffline(); } catch (e) {} alert('Belum tersambung ke cloud. Data tetap aman di komputer ini, coba lagi setelah internet lancar.'); return; }
+  updateSyncStatus('syncing', 'Memulihkan cloud...');
+  try { await Hemat.sendPending(); await kirimSemuaKeCloud(); }
+  catch (e) { try { firebaseDb.goOffline(); } catch (x) {} alert('❌ Belum berhasil: ' + e.message + '\n\nData tetap aman di komputer ini.'); return; }
+  localStorage.removeItem('kasir_cloud_ditahan'); cloudDitahan = null; renderCloudDitahan();
+  alert('✅ Data cloud sudah dipulihkan dari komputer ini.');
+  setTimeout(() => location.reload(), 1500);
+}
+async function ikutiCloud() {
+  if (isStaffLoginEnabled && currentUserRole !== 'owner') { alert('Hanya Pemilik Toko (Owner) yang bisa memilih ini.'); return; }
+  if (!(await showAppConfirm('Pilih ini HANYA jika Anda memang sengaja menghapus datanya.\n\nData di komputer ini akan disamakan dengan cloud, jadi yang tidak ada di cloud ikut terhapus. Cadangannya disimpan dulu ke file "sebelum-ikuti-cloud-…".', { title: 'Ikuti Isi Cloud?', confirmText: 'Ya, Saya Sengaja Menghapus' }))) return;
+  await muatRiwayatSalinan();
+  exportFullDatabaseJSON(false, { awalan: 'sebelum-ikuti-cloud-', sebagian: !txLengkap() });
+  localStorage.setItem('kasir_cloud_ikuti', String(Date.now() + 30 * 60000)); localStorage.removeItem('kasir_cloud_ditahan');
+  setTimeout(() => location.reload(), 3000);
+}
+
+// Cloud tidak bisa dihubungi: tampilkan seluruh riwayat dari salinan di perangkat ini
+async function muatRiwayatSalinan() {
+  if (txCloudMulai || txDariSalinan) return txLengkap();
+  try {
+    const lic = getStorePath().slice('stores/'.length);
+    const list = await Hemat.mirrorTx(lic);
+    if (!list || txCloudMulai || lic !== getStorePath().slice('stores/'.length)) return txLengkap();
+    gabungRiwayat(list);
+    txDariSalinan = true;
+    console.log(`📚 [Offline] riwayat lengkap dari salinan perangkat: ${transactions.length} transaksi`);
+  } catch (e) { console.warn('[Offline] salinan riwayat tidak bisa dibaca:', e.message); }
+  return txLengkap();
+}
+
+// ── Arsip transaksi permanen untuk toko tanpa cloud ──
+const Arsip = (() => {
+  let db = null, known = new Map(), siap = false, timer = null, jalan = null;
+  const open = () => db ? Promise.resolve(db) : new Promise((res, rej) => {
+    if (typeof indexedDB === 'undefined') return rej(new Error('IndexedDB tidak tersedia'));
+    const q = indexedDB.open('kasir_arsip_db', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('t');
+    q.onsuccess = () => { db = q.result; db.onclose = () => { db = null; }; res(db); };
+    q.onerror = () => rej(q.error);
+  });
+  const run = async (mode, fn) => { const d = await open(); return new Promise((res, rej) => { const tx = d.transaction('t', mode); const q = fn(tx.objectStore('t')); tx.oncomplete = () => res(q && q.result); tx.onerror = tx.onabort = () => rej(tx.error || new Error('arsip gagal ditulis')); }); };
+  const sidik = (str) => { let h = 5381; for (let i = 0; i < str.length; i++) h = (h * 33 ^ str.charCodeAt(i)) | 0; return str.length + ':' + h; };
+  // Tulis hanya yang berubah; dikerjakan bertahap supaya kasir tidak tersendat
+  async function simpan() {
+    if (!siap || cloudDipakai()) return;
+    const list = transactions.slice(), ids = new Set(), next = new Map();
+    let put = [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i]; if (!t || !t.id) continue;
+      const str = JSON.stringify(t), f = sidik(str); ids.add(t.id);
+      if (known.get(t.id) !== f) { put.push([t.id, JSON.parse(str)]); next.set(t.id, f); }
+      if (i % 1000 === 999) await new Promise(r => setTimeout(r, 0));
+    }
+    const del = Array.from(known.keys()).filter(id => !ids.has(id));
+    if (put.length || del.length) await run('readwrite', st => { put.forEach(([id, v]) => st.put(v, id)); del.forEach(id => st.delete(id)); });
+    next.forEach((f, id) => known.set(id, f)); del.forEach(id => known.delete(id));
+  }
+  const flush = () => { clearTimeout(timer); timer = null; const p = (jalan || Promise.resolve()).then(simpan); jalan = p.catch(e => console.error('❌ [Arsip] gagal menyimpan:', e && e.message)); return p; };
+  return {
+    // Dipanggil saat aplikasi dibuka, dan saat cloud dimatikan
+    async mulai() {
+      try {
+        const vals = (await run('readonly', st => st.getAll())) || [];
+        vals.forEach(v => { if (v && v.id) known.set(v.id, sidik(JSON.stringify(v))); });
+        if (cloudDipakai()) { if (vals.length && !txCloudMulai) gabungRiwayat(vals); siap = true; return; }
+        const salinan = (txCloudMulai && txHistoryState === 'full') ? null : await Hemat.mirrorTx(getStorePath().slice('stores/'.length)).catch(() => null);
+        gabungRiwayat(vals.concat(salinan || []));
+        siap = true; txDariSalinan = true;
+        await flush();
+      } catch (e) { console.warn('[Arsip] tidak tersedia di perangkat ini:', e && e.message); }
+    },
+    tandai() { if (siap && !timer && !cloudDipakai()) timer = setTimeout(flush, 1000); },
+    flush,
+    // Seluruh riwayat sudah ada di cloud & salinan Hemat: arsip tidak diperlukan lagi
+    async selesai() { if (!known.size) return; known = new Map(); await run('readwrite', st => st.clear()).catch(() => {}); },
+    _known: () => known.size
+  };
+})();
+window.Arsip = Arsip;
+
 function setupDatabaseListeners() {
   if (!firebaseDb) return;
 
@@ -2171,7 +2442,9 @@ function setupDatabaseListeners() {
   fbUnsubscribes.forEach(unsub => unsub());
   fbUnsubscribes = [];
   let listenersStopped = false;
-  fbUnsubscribes.push(() => { listenersStopped = true; Hemat.stop(); });
+  txCloudMulai = true;
+  txDariSalinan = false;
+  fbUnsubscribes.push(() => { listenersStopped = true; txCloudMulai = false; Hemat.stop(); });
 
   console.log(`🔥 Menyiapkan listener Realtime Database untuk toko: ${currentLicenseKey}...`);
 
@@ -2325,11 +2598,15 @@ function setupDatabaseListeners() {
     // 3. Jika ada transaksi offline lokal yang belum masuk cloud, unggah segera ke RTDB
     if (localTxsToUpload.length > 0) {
       console.log(`🚀 [Auto-Merge] Menemukan ${localTxsToUpload.length} transaksi offline lokal. Mengunggah ke cloud...`);
-      const offlineUpdates = {};
-      localTxsToUpload.forEach(tx => {
-        offlineUpdates[getStorePath('transactions/' + tx.id)] = JSON.parse(JSON.stringify(tx));
-      });
-      firebaseDb.ref('/').update(offlineUpdates).then(() => {
+      const kiriman = []; // per 500 transaksi: satu kiriman terlalu besar akan ditolak Firebase
+      for (let i = 0; i < localTxsToUpload.length; i += 500) {
+        const offlineUpdates = {};
+        localTxsToUpload.slice(i, i + 500).forEach(tx => {
+          offlineUpdates[getStorePath('transactions/' + tx.id)] = JSON.parse(JSON.stringify(tx));
+        });
+        kiriman.push(firebaseDb.ref('/').update(offlineUpdates));
+      }
+      Promise.all(kiriman).then(() => {
         console.log(`✅ [Auto-Merge] Berhasil mengunggah ${localTxsToUpload.length} transaksi offline ke cloud.`);
       }).catch(err => {
         console.warn('⚠️ [Auto-Merge] Gagal mengunggah transaksi offline ke cloud:', err.message);
@@ -2344,6 +2621,7 @@ function setupDatabaseListeners() {
     console.log(`🧾 RTDB transaksi aktif (${currentLicenseKey}): ${mergedTxs.length}`);
     transactions = mergedTxs;
     saveTransactionsLocally();
+    if (!scopeCutoffIso) Arsip.selesai();
     warmTxDateCachesInIdle();
     if (activeTab === 'transactions' && typeof renderTransactionsTable === 'function') renderTransactionsTable();
     if (activeTab === 'customers' && typeof renderCustomerDebtBook === 'function') renderCustomerDebtBook();
@@ -2523,6 +2801,8 @@ function setupDatabaseListeners() {
     }).catch(err => console.error('❌ RTDB Transactions Error:', err.message));
 
     txFullHistoryLoader = () => attachFullTxListener(false);
+    // Ada yang sudah menunggu riwayat lengkap sejak sebelum pemuatnya siap: langsung muat
+    if (txFullHistoryPromise) { txHistoryState = 'loading'; txFullHistoryLoader(); }
   }
   };
 
@@ -2601,8 +2881,13 @@ function setupDatabaseListeners() {
   const shiftCallback = snapshot => {
     const data = snapshot.val();
     if (data) {
-      shifts = Object.values(data);
-      localStorage.setItem('kasir_shifts', JSON.stringify(shifts));
+      gabungShift(Object.values(data));
+      // Shift 30 hari terakhir yang dicatat saat internet mati dan belum sampai ke cloud: kirim sekarang
+      shifts.forEach(s => {
+        const diCloud = data[s.id_shift];
+        if (Date.now() - new Date(s.waktu_buka).getTime() < 30 * 864e5 && (!diCloud || (s.status === 'ditutup' && diCloud.status !== 'ditutup'))) simpanShift(s);
+      });
+      updateShiftStatusUI();
     }
   };
   shiftRef.on('value', shiftCallback, err => console.error('❌ RTDB Shifts Error:', err.message));
@@ -2692,7 +2977,7 @@ function setupDatabaseListeners() {
 
     if (localDelivsToUpload.length > 0) {
       console.log(`🚀 [Auto-Merge] Mengunggah ${localDelivsToUpload.length} sales deliveries lokal ke cloud...`);
-      firebaseDb.ref(getStorePath('salesDeliveries')).set(salesDeliveries).catch(err => {
+      firebaseDb.ref(getStorePath('salesDeliveries')).set(JSON.parse(JSON.stringify(salesDeliveries))).catch(err => {
         console.warn('Gagal sync merged deliveries:', err);
       });
     }
@@ -2813,8 +3098,7 @@ function setupDatabaseListeners() {
     const data = snapshot.val();
     if (data && typeof data === 'object') {
       if (typeof data.isStaffLoginEnabled !== 'undefined') {
-        isStaffLoginEnabled = !!data.isStaffLoginEnabled;
-        localStorage.setItem('kasir_staff_login_enabled', JSON.stringify(isStaffLoginEnabled));
+        terapkanWajibLogin(!!data.isStaffLoginEnabled);
       }
       if (data.ownerPin) {
         ownerPin = data.ownerPin;
@@ -3051,8 +3335,7 @@ async function executeSyncWithOptions() {
       const sData = secSnap.val();
       if (sData) {
         if (typeof sData.isStaffLoginEnabled !== 'undefined') {
-          isStaffLoginEnabled = !!sData.isStaffLoginEnabled;
-          localStorage.setItem('kasir_staff_login_enabled', JSON.stringify(isStaffLoginEnabled));
+          terapkanWajibLogin(!!sData.isStaffLoginEnabled);
         }
         if (sData.ownerPin) {
           ownerPin = sData.ownerPin;
@@ -3153,7 +3436,7 @@ async function clearTransactionFilters() {
 // Hapus cache lokal & muat ulang aplikasi
 async function clearLocalCache() {
   if (await showAppConfirm("Semua cache sementara lokal browser akan dibersihkan dan halaman akan dimuat ulang.", { title: "Bersihkan Cache Lokal" })) {
-    localStorage.removeItem('kasir_active_cart');
+    gudangKeranjang.removeItem('kasir_active_cart');
     localStorage.removeItem('kasir_held_carts');
     sessionStorage.clear();
     alert("✅ Cache lokal berhasil dibersihkan!");
@@ -3343,6 +3626,7 @@ async function migrateLocalDataToFirebase() {
 }
 
 async function clearAllTransactions() {
+  if (!(await pastikanOwner('menghapus SEMUA transaksi'))) return;
   if (!(await showAppConfirm('⚠️ APAKAH ANDA YAKIN?\n\nSemua riwayat transaksi di Realtime Database dan memori Lokal akan DIHAPUS BERSIH.\nData penjualan toko akan kembali dari 0.\nLangkah ini tidak dapat dibatalkan!'))) {
     return;
   }
@@ -3396,23 +3680,41 @@ async function clearFirestoreTransactions() {
 
 
 // Fungsi Backup & Restore Database Lokal (JSON)
-function exportFullDatabaseJSON(silent = false) {
-  // Cadangan harus berisi SELURUH transaksi: tunggu riwayat lengkap termuat dulu
-  if (!isFullTxHistoryReady()) {
+// Tampilkan kapan cadangan terakhir berhasil dan isinya, supaya pemilik toko bisa memastikan sendiri
+function renderBackupInfo() {
+  const el = document.getElementById('backup-last-info');
+  if (!el) return;
+  const m = safeJsonParse('kasir_last_backup_meta', null);
+  const n = v => new Intl.NumberFormat('id-ID').format(Number(v) || 0);
+  if (!m) { el.textContent = 'Belum ada cadangan yang tercatat di perangkat ini.'; return; }
+  el.textContent = `${m.sebagian ? '⚠️ Cadangan terakhir BELUM LENGKAP' : '✅ Cadangan terakhir'}: ${m.date} ${m.time} — ${n(m.txsCount)} transaksi, ${n(m.productsCount)} produk (${m.path || m.fileName})`;
+}
+
+// opts.sebagian: tetap tulis walau riwayat belum lengkap (nama file diberi tanda). opts.awalan: awalan nama file.
+function exportFullDatabaseJSON(silent = false, opts = {}) {
+  // Cadangan harus berisi SELURUH transaksi. Sesaat setelah dibuka atau saat cloud putus, yang ada di memori
+  // baru 300 transaksi terbaru; kalau ditulis begitu saja, cadangan lengkap di hari yang sama ikut tertimpa.
+  if (!txLengkap() && !opts.sebagian) {
     if (silent) {
       // Cadangan otomatis: tidak perlu memaksa unduh sekarang; tunggu riwayat lengkap termuat saat kasir santai
       const hasDestination = (window.desktopAPI && window.desktopAPI.saveBackupFile) || window.backupDirHandle;
       if (!hasDestination || exportFullDatabaseJSON._waiting) return;
       exportFullDatabaseJSON._waiting = true;
+      const since = Date.now();
       const iv = setInterval(() => {
-        if (!isFullTxHistoryReady()) return;
+        const partial = !txLengkap();
+        if (partial && (txCloudMulai || Date.now() - since < 120000)) return;
         clearInterval(iv);
         exportFullDatabaseJSON._waiting = false;
-        exportFullDatabaseJSON(true);
+        exportFullDatabaseJSON(true, { sebagian: partial });
       }, 3000);
       return;
     }
-    return runWithFullTxHistory(() => exportFullDatabaseJSON(false));
+    if (txCloudMulai) return runWithFullTxHistory(() => exportFullDatabaseJSON(false, opts));
+    return muatRiwayatSalinan().then(async full => {
+      if (full || txCloudMulai) return exportFullDatabaseJSON(false, opts);
+      if (await showAppConfirm(`Riwayat lengkap belum bisa dimuat karena cloud belum tersambung. Yang ada di perangkat ini baru ${transactions.length} transaksi terbaru.\n\nTetap simpan sebagai cadangan SEBAGIAN?`, { title: 'Riwayat Belum Lengkap', confirmText: 'Simpan Sebagian' })) exportFullDatabaseJSON(false, { ...opts, sebagian: true });
+    });
   }
   const backupData = {
     app: "Toko Sahil POS",
@@ -3445,7 +3747,10 @@ function exportFullDatabaseJSON(silent = false) {
       isMultiPosEnabled: (typeof isMultiPosEnabled !== 'undefined' ? isMultiPosEnabled : safeJsonParse('kasir_multi_pos_enabled', false)),
       posTerminalName: localStorage.getItem('kasir_pos_terminal_name') || 'Kasir 1',
       labelSettings: (typeof labelSettings !== 'undefined' ? labelSettings : safeJsonParse('kasir_label_settings', {})),
-      productLabelSettings: (typeof productLabelSettings !== 'undefined' ? productLabelSettings : safeJsonParse('kasir_product_label_settings', {}))
+      productLabelSettings: (typeof productLabelSettings !== 'undefined' ? productLabelSettings : safeJsonParse('kasir_product_label_settings', {})),
+      customVouchers: customVouchers || [],
+      activeShift: activeShift || null,
+      deletedTxIds: Array.from(recentlyDeletedTxIds || [])
     }
   };
 
@@ -3461,9 +3766,27 @@ function exportFullDatabaseJSON(silent = false) {
   const dateFormatted = `${dd}-${mm}-${yyyy}`;
   const storeNameRaw = receiptSettings.name || 'Toko';
   const cleanStoreName = storeNameRaw.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
-  const fileName = `database-${cleanStoreName}-${dateFormatted}.json`;
+  const jam = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  const last = safeJsonParse('kasir_last_backup_meta', null);
+  const txCount = (transactions || []).length;
+  let fileName = `${opts.awalan || ''}database-${cleanStoreName}-${dateFormatted}${opts.awalan ? '-' + jam : ''}${opts.sebagian ? '-SEBAGIAN' : ''}.json`;
+  // Isi jauh lebih sedikit daripada cadangan sebelumnya di hari yang sama: jangan ditimpa, buat file baru
+  if (last && last.fileName === fileName && txCount < (Number(last.txsCount) || 0) * 0.9) fileName = fileName.replace('.json', `-${jam}.json`);
 
-  const dateStr = now.toISOString().slice(0, 10);
+  const dateStr = getLocalISODate(now).slice(0, 10);
+  // Dicatat hanya setelah file benar-benar tertulis; cadangan sebagian tidak dihitung sebagai cadangan hari ini
+  const tercatat = (path) => {
+    try {
+      if (!opts.sebagian) localStorage.setItem('kasir_last_auto_backup_date', dateStr);
+      if (!opts.awalan) localStorage.setItem('kasir_last_backup_meta', JSON.stringify({ fileName, date: dateFormatted, time: now.toLocaleTimeString('id-ID'), productsCount: (products || []).length, txsCount: txCount, sebagian: !!opts.sebagian, path: path || '' }));
+    } catch (e) {}
+    renderBackupInfo();
+  };
+  const gagal = (msg) => {
+    console.warn('[Backup] Gagal menulis:', msg);
+    const el = document.getElementById('backup-last-info');
+    if (el) el.textContent = `❌ Cadangan ${dateFormatted} ${jam.slice(0, 2)}:${jam.slice(2)} GAGAL ditulis: ${msg}. Cek folder tujuan dan sisa ruang penyimpanan.`;
+  };
 
   // 1. Coba simpan langsung ke folder fisik komputer jika di Desktop (.exe)
   let directSaved = false;
@@ -3471,8 +3794,9 @@ function exportFullDatabaseJSON(silent = false) {
     window.desktopAPI.saveBackupFile(fileName, jsonStr).then(res => {
       if (res && res.success) {
         console.log(`[Backup Desktop] Sukses tersimpan ke: ${res.path}`);
-      }
-    });
+        tercatat(res.path);
+      } else gagal((res && res.error) || 'tidak diketahui');
+    }).catch(e => gagal(e.message));
     directSaved = true;
   } else if (window.backupDirHandle) {
     try {
@@ -3482,9 +3806,10 @@ function exportFullDatabaseJSON(silent = false) {
           await writable.write(blob);
           await writable.close();
           console.log(`[Backup] Berhasil menyimpan langsung ke folder "backup database/${fileName}"`);
+          tercatat();
         })
         .catch(err => {
-          console.warn('[Backup] Gagal menulis via directory handle:', err);
+          gagal(err.message);
         });
       directSaved = true;
     } catch(e) {}
@@ -3502,17 +3827,7 @@ function exportFullDatabaseJSON(silent = false) {
     URL.revokeObjectURL(url);
   }
 
-  // Simpan juga salinan terakhir ke localStorage cadangan otomatis (fail-safe)
-  try {
-    localStorage.setItem('kasir_last_auto_backup_date', dateStr);
-    localStorage.setItem('kasir_last_backup_meta', JSON.stringify({
-      fileName: fileName,
-      date: dateFormatted,
-      time: now.toLocaleTimeString('id-ID'),
-      productsCount: (products || []).length,
-      txsCount: (transactions || []).length
-    }));
-  } catch(e) {}
+  if (!silent && !directSaved) tercatat();
 
   if (!silent) {
     if (typeof showToastNotification === 'function') {
@@ -3533,10 +3848,14 @@ function triggerRealTimeBackupDebounced() {
   }
   // Menyimpan seluruh database (belasan MB) cukup berat, jadi tunggu kasir tenang 20 detik
   // dan jalankan saat browser sedang menganggur agar tidak terasa saat melayani pembeli.
+  // Di aplikasi EXE file ditulis ulang paling sering tiap 15 menit (dulu hanya sekali sehari saat dibuka)
+  const desktop = !window.backupDirHandle && window.desktopAPI && window.desktopAPI.saveBackupFile && appConfig.enableDailyAutoBackup !== false;
+  const tunggu = desktop ? Math.max(20000, (triggerRealTimeBackupDebounced._at || 0) + 15 * 60000 - Date.now()) : 20000;
   realTimeBackupDebounceTimer = setTimeout(() => {
     const run = () => {
       try {
-        if (window.backupDirHandle) {
+        triggerRealTimeBackupDebounced._at = Date.now();
+        if (window.backupDirHandle || desktop) {
           // Tulis langsung ke file fisik di folder "backup database" tanpa popup/download bar
           exportFullDatabaseJSON(true);
         }
@@ -3546,7 +3865,7 @@ function triggerRealTimeBackupDebounced() {
     };
     if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run, { timeout: 10000 });
     else run();
-  }, 20000);
+  }, tunggu);
 }
 
 // --- Penyimpanan Permanen Directory Handle via IndexedDB ---
@@ -3765,7 +4084,7 @@ async function selectBackupDatabaseFolder() {
 // Pemeriksaan & Pencadangan Otomatis Harian ke File Lokal Komputer (100% Hening tanpa Notifikasi/Alert)
 async function checkAndTriggerDailyAutoBackup() {
   try {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalISODate(new Date()).slice(0, 10);
     const lastBackup = localStorage.getItem('kasir_last_auto_backup_date');
     const autoBackupEnabled = appConfig.enableDailyAutoBackup !== false; // Default aktif (true)
 
@@ -3809,10 +4128,13 @@ async function importFullDatabaseJSON(event) {
       const countProds = rawProds.length;
       const countTxs = rawTxs.length;
 
-      if (!(await showAppConfirm(`Apakah Anda yakin ingin memulihkan database dari file ini?\n\n• ${countProds} Produk\n• ${countTxs} Riwayat Transaksi\n\n⚠️ Tindakan ini akan menggantikan data yang ada saat ini.`))) {
+      if (!(await showAppConfirm(`Apakah Anda yakin ingin memulihkan database dari file ini?\n\n• ${countProds} Produk\n• ${countTxs} Riwayat Transaksi\n\n⚠️ Tindakan ini akan menggantikan data yang ada saat ini. Stok dan harga kembali ke angka saat cadangan dibuat.\n\nKondisi sekarang disimpan dulu ke file "sebelum-pemulihan-…" untuk berjaga-jaga.`))) {
         event.target.value = '';
         return;
       }
+
+      await muatRiwayatSalinan();
+      exportFullDatabaseJSON(false, { awalan: 'sebelum-pemulihan-', sebagian: !txLengkap() });
 
       // Bersihkan daftar ID yang pernah dihapus agar transaksi yang dipulihkan tidak terfilter/terhapus otomatis
       recentlyDeletedTxIds.clear();
@@ -3907,45 +4229,37 @@ async function importFullDatabaseJSON(event) {
         localStorage.setItem('kasir_receipt_settings', JSON.stringify(receiptSettings));
       }
       if (d.appConfig) {
-        appConfig = { ...appConfig, ...d.appConfig };
+        // Setelan cloud mengikuti perangkat ini, bukan mengikuti file cadangan
+        appConfig = { ...appConfig, ...d.appConfig, enableCloudSync: appConfig.enableCloudSync };
         localStorage.setItem('kasir_app_config', JSON.stringify(appConfig));
+      }
+
+      if (Array.isArray(d.customVouchers)) {
+        customVouchers = d.customVouchers;
+        localStorage.setItem('kasir_custom_vouchers', JSON.stringify(customVouchers));
+      }
+      if (d.loyaltySettings && typeof d.loyaltySettings === 'object') {
+        loyaltySettings = { ...loyaltySettings, ...d.loyaltySettings };
+        localStorage.setItem('kasir_loyalty_settings', JSON.stringify(loyaltySettings));
+      }
+      if (Array.isArray(d.heldCarts)) {
+        heldCarts = d.heldCarts;
+        localStorage.setItem('kasir_held_carts', JSON.stringify(heldCarts));
+      }
+      if (d.activeShift && typeof d.activeShift === 'object') {
+        activeShift = d.activeShift;
+        localStorage.setItem('kasir_active_shift', JSON.stringify(activeShift));
       }
 
       // Jika cloud aktif, tawarkan sinkronkan ke cloud
       if (appConfig.enableCloudSync && firebaseDb) {
         const syncCloud = (await showAppConfirm('Apakah Anda ingin langsung menyinkronkan seluruh data yang baru dipulihkan ke Cloud Realtime Database?'));
         if (syncCloud) {
-          const updates = {};
-          if (Array.isArray(products)) products.forEach(p => { if (p && p.id) updates[getStorePath('products/' + p.id)] = p; });
-          if (Array.isArray(transactions)) transactions.forEach(t => { if (t && t.id) updates[getStorePath('transactions/' + t.id)] = t; });
-          if (Array.isArray(customers)) customers.forEach(c => { if (c && (c.id || c.no_hp)) updates[getStorePath('customers/' + (c.id || c.no_hp))] = c; });
-          if (Array.isArray(bundles)) bundles.forEach(b => { if (b && b.id) updates[getStorePath('bundles/' + b.id)] = b; });
-          if (Array.isArray(expenses)) updates[getStorePath('expenses')] = expenses;
-          if (Array.isArray(staffAccounts)) updates[getStorePath('staffAccounts')] = staffAccounts;
-          if (Array.isArray(customCategories)) updates[getStorePath('categories')] = customCategories;
-          if (Array.isArray(customRacks)) updates[getStorePath('racks')] = customRacks;
-          updates[getStorePath('settings/security')] = {
-            isStaffLoginEnabled: !!isStaffLoginEnabled,
-            ownerPin: ownerPin || '1234',
-            masterShiftSchedule: masterShiftSchedule || {},
-            isMultiPosEnabled: !!isMultiPosEnabled,
-            updatedAt: new Date().toISOString()
-          };
-          updates[getStorePath('settings/labels')] = {
-            shelf: labelSettings,
-            product: productLabelSettings
-          };
-          updates[getStorePath('settings/receipt')] = receiptSettings;
-          updates[getStorePath('settings/appConfig')] = appConfig;
-          if (Array.isArray(shifts)) {
-            shifts.forEach(s => {
-              const sId = s.id_shift || ('SH-' + Date.now());
-              updates[getStorePath('shifts/' + sId)] = s;
-            });
-          }
-          await firebaseDb.ref('/').update(updates);
+          await kirimSemuaKeCloud();
+          if (cloudDitahan && typeof cloudDitahan === 'object') console.warn('Cloud masih ditahan: data terkirim setelah dipulihkan lewat pemberitahuan merah.');
         }
       }
+      if (!cloudDipakai()) await Arsip.flush();
 
       alert(`✅ Berhasil memulihkan ${countTxs} transaksi & ${countProds} produk!\n\nSeluruh riwayat transaksi telah dikembalikan ke sistem.`);
       location.reload();
@@ -3981,6 +4295,7 @@ async function toggleCloudSyncMode() {
     }
   } else {
     // Matikan listener cloud jika dinonaktifkan
+    Arsip.mulai();
     if (fbUnsubscribes && fbUnsubscribes.length > 0) {
       fbUnsubscribes.forEach(unsub => unsub());
       fbUnsubscribes = [];
@@ -4185,7 +4500,7 @@ document.addEventListener('DOMContentLoaded', () => {
   
   // Saat kembali online, hanya init Firebase jika fitur cloud diaktifkan
   window.addEventListener('online', () => {
-    if (appConfig.enableCloudSync && !firebaseDb) initFirebase();
+    if (appConfig.enableCloudSync && (!firebaseDb || cloudDitahan === 'lisensi')) initFirebase();
     else if (firebaseDb && offlineQueue.length > 0) processOfflineQueue().catch(() => {});
   });
   
@@ -4306,6 +4621,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.body.classList.remove('printing-receipt');
     document.body.classList.remove('printing-daily-report');
     document.body.classList.remove('printing-rack-report');
+    document.getElementById('halaman-cetak')?.remove();
     if (typeof activeTab === 'undefined' || activeTab === 'pos') {
       focusSearchInput(true);
     }
@@ -4528,6 +4844,10 @@ function loadData() {
     initAutoBackupDirHandle();
   }
 
+  if (cart.length > 0 || editKasir) renderCart(); // keranjang (atau edit) yang belum selesai langsung tampil lagi
+  Arsip.mulai();
+  if (typeof renderBackupInfo === 'function') renderBackupInfo();
+
   // Cek dan jalankan auto backup harian ke file lokal
   if (typeof checkAndTriggerDailyAutoBackup === 'function') {
     checkAndTriggerDailyAutoBackup();
@@ -4536,6 +4856,22 @@ function loadData() {
 
 // Batas maksimal transaksi yang disimpan di LocalStorage agar aplikasi tidak hang/freeze
 const MAX_LOCAL_TRANSACTIONS = 300;
+
+// Penyimpanan kecil (localStorage) penuh: buang yang bisa dibuat ulang, lalu ringkas daftar transaksi
+// (riwayat lengkapnya ada di IndexedDB), supaya pengeluaran, shift, anggota, dll. tidak gagal tersimpan.
+(() => {
+  const asli = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (k, v) {
+    try { return asli.call(this, k, v); } catch (e) {
+      if (this !== window.localStorage || !(e && (e.name === 'QuotaExceededError' || e.code === 22))) throw e;
+      Object.keys(this).forEach(x => { if (/^kasir_(analytics_cache_|temp_)/.test(x)) this.removeItem(x); });
+      try { return asli.call(this, k, v); } catch (e2) {}
+      try { const t = JSON.parse(this.getItem('kasir_transactions') || '[]'); this.removeItem('kasir_transactions'); asli.call(this, 'kasir_transactions', JSON.stringify(t.slice(0, 30))); } catch (e3) {}
+      if (k === 'kasir_transactions') { try { return asli.call(this, k, JSON.stringify(JSON.parse(v).slice(0, 30))); } catch (e4) {} }
+      return asli.call(this, k, v);
+    }
+  };
+})();
 
 function safeLocalStorageSet(key, value) {
   try {
@@ -4568,6 +4904,7 @@ function saveTransactionsLocally() {
     : transactions;
     
   safeLocalStorageSet('kasir_transactions', JSON.stringify(dataToSave));
+  Arsip.tandai();
 
   // Real-time background sync ke folder "backup database" (aman, cepat, dan non-blocking)
   if (typeof triggerRealTimeBackupDebounced === 'function') {
@@ -4980,6 +5317,29 @@ function updateFontPreview(type, val) {
   document.getElementById(`font-preview-${type}-val`).textContent = `${val}px`;
 }
 
+// Izin membuka kasir di beberapa tab. Berlaku untuk browser ini saja, tidak ikut ke komputer lain.
+async function aturBanyakTab(chk) {
+  if (chk.checked) {
+    if (!appConfig.enableCloudSync) {
+      chk.checked = false;
+      alert('⚠️ Belum bisa dinyalakan karena Cloud belum aktif.\n\nTanpa Cloud, tab yang satu akan menimpa penjualan tab lainnya sehingga data bisa hilang.');
+      return;
+    }
+    if (!(navigator.locks && navigator.locks.query)) { chk.checked = false; alert('⚠️ Browser ini belum mendukung. Pakai Chrome atau Edge versi terbaru.'); return; }
+    localStorage.setItem('kasir_banyak_tab', '1');
+  } else localStorage.removeItem('kasir_banyak_tab');
+  // Keranjang yang sedang diisi ikut pindah ke tempat simpan yang baru
+  const [dari, ke] = chk.checked ? [localStorage, sessionStorage] : [sessionStorage, localStorage];
+  ['kasir_active_cart', 'kasir_edit_tx'].forEach(k => { const v = dari.getItem(k); if (v !== null) { ke.setItem(k, v); dari.removeItem(k); } });
+  if (await showAppConfirm(chk.checked ? 'Kasir sekarang boleh dibuka di beberapa tab.\n\nBerlaku setelah halaman ini dimuat ulang. Tiap tab punya keranjang sendiri, sedangkan antrean, stok, dan transaksi dipakai bersama.' : 'Kasir kembali hanya bisa dipakai di satu tab.\n\nTutup tab kasir yang lain, lalu muat ulang halaman ini.', { title: 'Muat Ulang Sekarang?', confirmText: 'Muat Ulang', cancelText: 'Nanti', confirmClass: 'btn btn-primary', icon: '🗂️', isDanger: false })) location.reload();
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const baris = document.getElementById('baris-banyak-tab');
+  if (baris && window.desktopAPI) baris.style.display = 'none'; // aplikasi EXE memang satu jendela
+  const chk = document.getElementById('chk-banyak-tab');
+  if (chk) chk.checked = localStorage.getItem('kasir_banyak_tab') === '1';
+});
+
 function saveAppConfig() {
   const chkStrictShift = document.getElementById('chk-strict-shift');
   if (chkStrictShift) {
@@ -5053,11 +5413,11 @@ function saveAppConfig() {
   
   const shiftWrapper = document.getElementById('buka-shift-wrapper');
   if (shiftWrapper) {
-    shiftWrapper.style.display = appConfig.strictShift ? 'flex' : 'none';
+    shiftWrapper.style.display = appConfig.strictShift || isStaffLoginEnabled || activeShift ? 'flex' : 'none';
   }
   const sheetShiftItem = document.getElementById('m3-sheet-shift-item');
   if (sheetShiftItem) {
-    sheetShiftItem.style.display = appConfig.strictShift ? 'flex' : 'none';
+    sheetShiftItem.style.display = appConfig.strictShift || isStaffLoginEnabled || activeShift ? 'flex' : 'none';
   }
   
   calculateTotal(); // Update POS discount visibility
@@ -5131,11 +5491,11 @@ function loadAppConfig() {
   
   const shiftWrapper = document.getElementById('buka-shift-wrapper');
   if (shiftWrapper) {
-    shiftWrapper.style.display = appConfig.strictShift ? 'flex' : 'none';
+    shiftWrapper.style.display = appConfig.strictShift || isStaffLoginEnabled || activeShift ? 'flex' : 'none';
   }
   const sheetShiftItem = document.getElementById('m3-sheet-shift-item');
   if (sheetShiftItem) {
-    sheetShiftItem.style.display = appConfig.strictShift ? 'flex' : 'none';
+    sheetShiftItem.style.display = appConfig.strictShift || isStaffLoginEnabled || activeShift ? 'flex' : 'none';
   }
 
   const chkCloud = document.getElementById('chk-enable-cloud');
@@ -5340,6 +5700,7 @@ function applyReceiptSettings() {
   // Set CSS Variables for Paper Size & Plain Text Format dynamic values
   const paperSize = receiptSettings.paperSize || '58mm';
   document.documentElement.style.setProperty('--receipt-paper-width', paperSize);
+  document.documentElement.style.setProperty('--receipt-area-cetak', paperSize === '80mm' ? '72mm' : '48mm');
   
   const paperSizeSelect = document.getElementById('receipt-paper-size');
   if (paperSizeSelect && paperSizeSelect.value !== paperSize) {
@@ -5377,7 +5738,7 @@ function applyReceiptSettings() {
   document.documentElement.style.setProperty('--print-text-title-size', `${textTitleFontSize}pt`);
   document.documentElement.style.setProperty('--print-text-addr-size', `${textAddressFontSize}pt`);
   document.documentElement.style.setProperty('--print-text-phone-size', `${textPhoneFontSize}pt`);
-  document.documentElement.style.setProperty('--print-text-font-size', `${textFontSize}pt`);
+  document.documentElement.style.setProperty('--print-text-font-size', `${fontStrukMuat(textFontSize)}pt`);
   document.documentElement.style.setProperty('--print-text-padding-left', `${textPaddingLeft}mm`);
   document.documentElement.style.setProperty('--print-text-width', textWidth);
 
@@ -5505,10 +5866,16 @@ function updateFeedBottomMarginPreview(val) {
   }
 }
 
+// Ukuran huruf struk (pt) yang pasti muat di area cetak: kertas 58mm mencetak 48mm, kertas 80mm mencetak 72mm
+function fontStrukMuat(pt) {
+  const area = (receiptSettings.paperSize === '80mm' ? 72 : 48) - Math.max(0, Number(receiptSettings.textPaddingLeft) || 0), kolom = Number(receiptSettings.textWidth) || 25;
+  return Math.min(Number(pt) || 12, Math.floor(area * 2.835 / (kolom * 0.6) * 10) / 10);
+}
+
 function updateTextFontPreview(val) {
   document.getElementById('text-font-preview-val').textContent = `${val}pt`;
   const textFontSize = parseFloat(val) || 12;
-  document.documentElement.style.setProperty('--print-text-font-size', `${textFontSize}pt`);
+  document.documentElement.style.setProperty('--print-text-font-size', `${fontStrukMuat(textFontSize)}pt`);
 }
 
 function updateTextPaddingPreview(val) {
@@ -5576,8 +5943,8 @@ function updateItemMarginPreview(type, val) {
 function applyPaperPreset(size) {
   receiptSettings.paperSize = size;
   if (size === '80mm') {
-    receiptSettings.textWidth = 42;
-    receiptSettings.textFontSize = 10;
+    receiptSettings.textWidth = 37;
+    receiptSettings.textFontSize = 9;
     receiptSettings.textTitleFontSize = 14;
     receiptSettings.fontSizeHeader = 16;
     receiptSettings.fontSizeItems = 13;
@@ -5586,7 +5953,7 @@ function applyPaperPreset(size) {
   } else {
     // Standar 58mm
     receiptSettings.paperSize = '58mm';
-    receiptSettings.textWidth = 32;
+    receiptSettings.textWidth = 25;
     receiptSettings.textFontSize = 9;
     receiptSettings.textTitleFontSize = 12;
     receiptSettings.fontSizeHeader = 13;
@@ -5837,10 +6204,10 @@ function switchTab(tabName) {
   activeTab = tabName;
 
   // Tab Transaksi & Pelanggan membutuhkan riwayat lengkap: muat jika belum, lalu gambar ulang
-  if ((tabName === 'transactions' || tabName === 'customers') && !isFullTxHistoryReady()) {
+  // (Transaksi cukup hari ini; riwayat lama baru dimuat jika dicari, lihat filterTransactionsTable)
+  if (tabName === 'customers' && !isFullTxHistoryReady()) {
     ensureFullTxHistory(true).then(() => {
       if (activeTab !== tabName) return;
-      if (tabName === 'transactions' && typeof renderTransactionsTable === 'function') renderTransactionsTable();
       if (tabName === 'customers') {
         if (typeof renderCustomersTable === 'function') renderCustomersTable();
         if (typeof renderCustomerDebtBook === 'function') renderCustomerDebtBook();
@@ -5960,7 +6327,7 @@ function toggleMobileMoreSheet() {
     // Sesuaikan item Shift Kasir & Ganti Akun sesuai status fitur di pengaturan
     const sheetShiftItem = document.getElementById('m3-sheet-shift-item');
     if (sheetShiftItem) {
-      sheetShiftItem.style.display = appConfig.strictShift ? 'flex' : 'none';
+      sheetShiftItem.style.display = appConfig.strictShift || isStaffLoginEnabled || activeShift ? 'flex' : 'none';
     }
     const sheetAuthItem = document.getElementById('m3-sheet-auth-item');
     if (sheetAuthItem) {
@@ -6655,7 +7022,7 @@ function getHistoricalProductStock(targetDateStr) {
         const delivDate = String(deliv.tanggal).slice(0, 10);
         if (delivDate > targetDateOnly && Array.isArray(deliv.items)) {
           deliv.items.forEach(it => {
-            const delta = Number(it.qty) || 0;
+            const delta = pcsMasukNota(it);
             if (it.productId) {
               const idKey = String(it.productId);
               delivAfterMap.set(idKey, (delivAfterMap.get(idKey) || 0) + delta);
@@ -6752,6 +7119,7 @@ function getHistoricalProductStock(targetDateStr) {
 
 // Helper untuk menghitung saldo kas tunai laci/penjualan kasir yang tersedia saat ini
 function getCurrentCashierAvailableCash() {
+  if (activeShift) return Math.max(0, hitungKasShift(activeShift).estimasi); // termasuk modal awal shift
   const todayStr = getLocalISODate(new Date()).slice(0, 10);
   let cashIn = 0;
   let cashOut = 0;
@@ -6784,7 +7152,7 @@ function getCurrentCashierAvailableCash() {
     // 2. Pelunasan hutang pelanggan hari ini (tunai/laci)
     if (Array.isArray(tx.riwayat_pelunasan)) {
       tx.riwayat_pelunasan.forEach(p => {
-        if (p.waktu && parseTxDateStr(p.waktu) === todayStr) {
+        if (p.waktu && parseTxDateStr(p.waktu) === todayStr && !pelunasanDP(p)) { // DP sudah dihitung di atas
           if (p.metode === 'Tunai' || p.diganti_cash === true || !p.metode) {
             cashIn += (Number(p.bayar) || 0);
           }
@@ -8581,7 +8949,7 @@ function exportShoppingListCSV() {
   
   const encodedUri = encodeURI(csvContent);
   const link = document.createElement('a');
-  const dateStr = getLocalISODate();
+  const dateStr = getLocalISODate().slice(0, 10);
   link.setAttribute('href', encodedUri);
   link.setAttribute('download', `Daftar_Belanja_Kulakan_${dateStr}.csv`);
   document.body.appendChild(link);
@@ -8895,7 +9263,7 @@ function onScanSuccess(decodedText, decodedResult) {
   
   if (exactMatch) {
     const requiredPcs = isBoxScan ? (matchedUnit ? matchedUnit.ratio : (exactMatch.isi_box || 1)) : 1;
-    if (exactMatch.stok >= requiredPcs || appConfig.allowZeroStock) {
+    if (cartStock(exactMatch) >= requiredPcs || appConfig.allowZeroStock) {
       if (isBoxScan) {
         addBoxToCart(exactMatch, matchedUnit);
       } else {
@@ -9291,7 +9659,7 @@ function renderFloatingDropdown() {
       return;
     }
 
-    const isOutOfStock = p.stok <= 0;
+    const isOutOfStock = cartStock(p) <= 0;
     const isLowStock = p.stok > 0 && p.stok <= 5;
     
     let stockText = `Stok: ${p.stok}`;
@@ -9435,7 +9803,7 @@ async function handleSearchInputKeydowns(e) {
     
     if (exactMatch) {
       const requiredPcs = isBoxScan ? (matchedUnit ? matchedUnit.ratio : (exactMatch.isi_box || 1)) : 1;
-      if (exactMatch.stok >= requiredPcs || appConfig.allowZeroStock) {
+      if (cartStock(exactMatch) >= requiredPcs || appConfig.allowZeroStock) {
         if (isBoxScan) {
           addBoxToCart(exactMatch, matchedUnit);
         } else {
@@ -9459,7 +9827,7 @@ async function handleSearchInputKeydowns(e) {
         focusSearchInput();
         return;
       }
-      if (prod.stok > 0 || appConfig.allowZeroStock) {
+      if (cartStock(prod) > 0 || appConfig.allowZeroStock) {
         addToCart(prod);
         searchInput.value = '';
         closeFloatingResults();
@@ -9730,6 +10098,8 @@ function calculateCartItemPricing(localProd, totalQty) {
 }
 
 function applyPricingToCartItem(item) {
+  // Barang dari transaksi yang sedang diedit: selama jumlahnya sama, pakai harga saat transaksi itu dibuat
+  if (item.hargaAwal && item.qty === item.hargaAwal.qty) { Object.assign(item, item.hargaAwal); return; }
   if (item.isBundle) {
     item.subtotal = item.qty * item.harga;
     item.paidQty = item.qty;
@@ -9787,15 +10157,15 @@ function addToCart(product) {
       newQty = existingItem.qty + 1;
     }
     
-    if (newQty > product.stok && !appConfig.allowZeroStock) {
-      alert(`Stok tidak mencukupi! Hanya tersisa ${product.stok} pcs.`);
+    if (newQty > cartStock(product) && !appConfig.allowZeroStock) {
+      alert(`Stok tidak mencukupi! Hanya tersisa ${cartStock(product)} pcs.`);
       focusSearchInput();
       return;
     }
     existingItem.qty = newQty;
     applyPricingToCartItem(existingItem);
   } else {
-    if (product.stok <= 0 && !appConfig.allowZeroStock) {
+    if (cartStock(product) <= 0 && !appConfig.allowZeroStock) {
       alert("Stok barang habis!");
       focusSearchInput();
       return;
@@ -9843,8 +10213,8 @@ function addBoxToCart(product, specificUnit = null) {
     return sum;
   }, 0);
   
-  if (totalPcsInCart + boxQtyRequired > product.stok && !appConfig.allowZeroStock) {
-    alert(`Stok tidak mencukupi untuk 1 ${boxUnitName}! Membutuhkan ${boxQtyRequired} pcs, sedangkan stok tersisa ${product.stok} pcs.`);
+  if (totalPcsInCart + boxQtyRequired > cartStock(product) && !appConfig.allowZeroStock) {
+    alert(`Stok tidak mencukupi untuk 1 ${boxUnitName}! Membutuhkan ${boxQtyRequired} pcs, sedangkan stok tersisa ${cartStock(product)} pcs.`);
     return;
   }
   
@@ -9900,7 +10270,7 @@ async function updateCartQty(cartId, delta) {
       for (const comp of item.bundleItems) {
         const p = products.find(x => x.id === comp.productId);
         const req = (comp.qty || 1) * newQty;
-        if (p && p.stok < req) {
+        if (p && cartStock(p) < req) {
           alert(`Stok komponen "${comp.productName}" tidak mencukupi untuk ${newQty} paket!`);
           focusSearchInput();
           return;
@@ -9933,8 +10303,8 @@ async function updateCartQty(cartId, delta) {
         return sum;
       }, 0);
       
-      if (totalPcsInCart > localProd.stok) {
-        alert(`Stok tidak mencukupi! Hanya tersisa ${localProd.stok} pcs.`);
+      if (totalPcsInCart > cartStock(localProd)) {
+        alert(`Stok tidak mencukupi! Hanya tersisa ${cartStock(localProd)} pcs.`);
         focusSearchInput();
         return;
       }
@@ -9973,8 +10343,8 @@ async function updateCartQty(cartId, delta) {
   
   if (localProd && !appConfig.allowZeroStock) {
     const boxPcs = cart.filter(it => it.id === item.id && it.isBox).reduce((sum, it) => sum + (it.qty * (it.isiBox || it.ratio || 1)), 0);
-    if (newQty + boxPcs > localProd.stok) {
-      alert(`Stok tidak mencukupi! Hanya tersisa ${localProd.stok - boxPcs} pcs.`);
+    if (newQty + boxPcs > cartStock(localProd)) {
+      alert(`Stok tidak mencukupi! Hanya tersisa ${cartStock(localProd) - boxPcs} pcs.`);
       focusSearchInput();
       return;
     }
@@ -10022,7 +10392,7 @@ function setCartQtyDirect(cartId, value) {
       for (const comp of item.bundleItems) {
         const p = products.find(x => x.id === comp.productId);
         const req = (comp.qty || 1) * inputPaidQty;
-        if (p && p.stok < req) {
+        if (p && cartStock(p) < req) {
           alert(`Stok komponen "${comp.productName}" tidak mencukupi untuk ${inputPaidQty} paket!`);
           renderCart();
           focusSearchInput();
@@ -10049,8 +10419,8 @@ function setCartQtyDirect(cartId, value) {
         return sum;
       }, 0);
       
-      if (totalPcsInCart > localProd.stok) {
-        alert(`Stok tidak mencukupi! Hanya tersisa ${localProd.stok} pcs.`);
+      if (totalPcsInCart > cartStock(localProd)) {
+        alert(`Stok tidak mencukupi! Hanya tersisa ${cartStock(localProd)} pcs.`);
         renderCart();
         focusSearchInput();
         return;
@@ -10081,9 +10451,9 @@ function setCartQtyDirect(cartId, value) {
   
   if (localProd && !appConfig.allowZeroStock) {
     const boxPcs = cart.filter(it => it.id === item.id && it.isBox).reduce((sum, it) => sum + (it.qty * (it.isiBox || it.ratio || 1)), 0);
-    if (newQty + boxPcs > localProd.stok) {
-      alert(`Stok tidak mencukupi! Hanya tersisa ${localProd.stok - boxPcs} pcs.`);
-      const safePaid = Math.max(1, localProd.stok - boxPcs);
+    if (newQty + boxPcs > cartStock(localProd)) {
+      alert(`Stok tidak mencukupi! Hanya tersisa ${cartStock(localProd) - boxPcs} pcs.`);
+      const safePaid = Math.max(1, cartStock(localProd) - boxPcs);
       const sfCycles = hasBuyGet ? Math.floor(safePaid / buyX) : 0;
       const sfRem = hasBuyGet ? (safePaid % buyX) : safePaid;
       item.qty = hasBuyGet ? (sfCycles * cycle) + sfRem : safePaid;
@@ -10379,10 +10749,171 @@ async function addBundleToCartById(bundleId) {
 }
 
 async function saveCart() {
-  localStorage.setItem('kasir_active_cart', JSON.stringify(cart));
+  gudangKeranjang.setItem('kasir_active_cart', JSON.stringify(cart));
+  if (editKasir) gudangKeranjang.setItem('kasir_edit_tx', JSON.stringify(editKasir)); else gudangKeranjang.removeItem('kasir_edit_tx');
+}
+
+// ─── EDIT TRANSAKSI DI HALAMAN KASIR ─────────────────────────────────────────
+// Barang transaksi dikembalikan ke keranjang. Transaksi asli TIDAK berubah sampai "Simpan Perubahan":
+// nomor & waktunya tetap, stok hanya bergeser sebesar selisihnya. Tanda ini ikut disimpan, jadi kalau
+// aplikasi tertutup di tengah jalan keranjangnya tidak terbayar sebagai penjualan baru.
+
+function itemPcsMap(items) {
+  const m = new Map(); const add = (id, n) => m.set(String(id), (m.get(String(id)) || 0) + n);
+  (Array.isArray(items) ? items : []).forEach(it => {
+    if (!it) return;
+    if (it.isBundle && Array.isArray(it.bundleItems)) it.bundleItems.forEach(b => add(b.productId, (Number(b.qty) || 1) * (Number(it.qty) || 1)));
+    else add(it.id, it.isBox ? it.qty * (it.isiBox || it.ratio || 1) : (it.isGrosir ? it.qty * (it.grosirQty || 1) : it.qty));
+  });
+  return m;
+}
+
+// Stok yang boleh dijual: saat mengedit, barang di transaksi asli dihitung masih tersedia
+function cartStock(product) {
+  const stok = Number(product && product.stok) || 0;
+  if (!editKasir || !product) return stok;
+  const tx = transactions.find(t => t && t.id === editKasir.id);
+  return stok + (tx ? (itemPcsMap(tx.items).get(String(product.id)) || 0) : 0);
+}
+
+// Kembalikan dulu poin, voucher, dan saldo tabungan yang dipakai transaksi lama, supaya bisa dihitung ulang.
+// Mengembalikan fungsi untuk membatalkannya (dipakai saat hanya menghitung tampilan / pembayaran batal).
+function lepasEfekTransaksi(tx) {
+  const undo = [];
+  const c = anggotaTransaksi(tx) || null;
+  if (c) {
+    const poin = c.poin, saldo = c.saldo_tabungan;
+    undo.push(() => { c.poin = poin; c.saldo_tabungan = saldo; });
+    c.poin = Math.max(0, (Number(c.poin) || 0) - (Number(tx.poin_didapat) || 0) + (Number(tx.poin_ditukar) || 0));
+    c.saldo_tabungan = (Number(c.saldo_tabungan) || 0) + (Number(tx.bayar_tabungan) || 0);
+  }
+  if (tx) (customVouchers || []).forEach(cv => (Array.isArray(cv.allocations) ? cv.allocations : []).forEach(a => {
+    if (a.txId !== tx.id) return;
+    const lama = { status: a.status, tanggalAmbil: a.tanggalAmbil, txId: a.txId };
+    undo.push(() => Object.assign(a, lama));
+    a.status = 'belum_diambil'; a.tanggalAmbil = null; a.txId = null;
+  }));
+  const batal = () => undo.forEach(f => f());
+  batal.anggota = c;
+  return batal;
+}
+// Jalankan perhitungan tampilan pembayaran seolah transaksi yang sedang diedit belum pernah dibayar
+let dalamHitungEdit = false;
+function hitungTanpaTransaksiLama(fn) {
+  const tx = editKasir && !dalamHitungEdit ? transactions.find(t => t && t.id === editKasir.id) : null;
+  if (!tx) return fn();
+  dalamHitungEdit = true;
+  const batal = lepasEfekTransaksi(tx);
+  try { return fn(); } finally { batal(); dalamHitungEdit = false; }
+}
+
+// Isi dialog Selesaikan Pembayaran dengan data pembayaran transaksi yang sedang diedit
+function isiPembayaranDariTransaksiLama() {
+  const tx = transactions.find(t => t && t.id === editKasir.id);
+  if (!tx) return;
+  const el = id => document.getElementById(id);
+  const bon = tx.status_pembayaran === 'Bon';
+  const metode = ['Tunai', 'QRIS', 'Debit', 'Transfer'].includes(tx.metode_pembayaran) ? tx.metode_pembayaran : 'Tunai';
+  const nama = tx.nama_pelanggan && !/^(pelanggan )?umum$/i.test(tx.nama_pelanggan.trim()) ? tx.nama_pelanggan : '';
+  if (el('customer-name-input')) el('customer-name-input').value = nama;
+  const c = nama ? anggotaTransaksi(tx) : null;
+  applySelectedCustomer(c || null);
+  if (el('btn-clear-customer')) el('btn-clear-customer').style.display = nama ? 'block' : 'none';
+  el('payment-method-select').value = metode;
+  onPaymentMethodChange(metode);
+  if (el('chk-replace-with-cash') && metode !== 'Tunai') el('chk-replace-with-cash').checked = !!tx.diganti_cash;
+  if (bon) {
+    if (el('debt-due-date-input')) el('debt-due-date-input').value = tx.jatuh_tempo || '';
+    if (el('debt-note-input')) el('debt-note-input').value = tx.catatan_bon || '';
+    el('payment-status-select').value = 'Bon';
+    onPaymentStatusChange('Bon');
+    const dibayar = Math.max(Number(tx.bayar) || 0, (Array.isArray(tx.riwayat_pelunasan) ? tx.riwayat_pelunasan : []).reduce((a, x) => a + (Number(x && x.bayar) || 0), 0));
+    if (dibayar > 0) el('cash-received').value = formatRupiah(dibayar);
+  } else if (metode === 'Tunai' && Number(tx.bayar) > 0 && Number(tx.bayar) >= globalTotal) {
+    el('cash-received').value = formatRupiah(tx.bayar);
+  }
+  if (Number(tx.poin_ditukar) > 0 && el('redeem-points-input')) el('redeem-points-input').value = tx.poin_ditukar;
+  const vids = new Set((customVouchers || []).filter(cv => (Array.isArray(cv.allocations) ? cv.allocations : []).some(x => x.txId === tx.id)).map(cv => String(cv.id)));
+  if (c && vids.size && !bon) {
+    if (el('chk-enable-voucher-payment')) el('chk-enable-voucher-payment').checked = true;
+    if (el('voucher-options-expand-container')) el('voucher-options-expand-container').style.display = 'block';
+    document.querySelectorAll('.checkout-voucher-checkbox').forEach(cb => { if (vids.has(String(cb.getAttribute('data-vid')))) { cb.checked = true; selectedCustomVoucherKeys.add(cb.getAttribute('data-key')); } });
+    updateSelectedVouchersCountLabel();
+  }
+  if (c && Number(tx.bayar_tabungan) > 0 && el('chk-use-savings-payment')) { el('chk-use-savings-payment').checked = true; toggleUseSavingsPayment(true); }
+  calculateChange();
+}
+
+function renderEditKasirBanner() {
+  const el = document.getElementById('edit-kasir-banner');
+  if (!el) return;
+  el.style.display = editKasir ? 'flex' : 'none';
+  const btn = document.querySelector('#btn-proceed span');
+  if (editKasir) document.getElementById('edit-kasir-id').textContent = editKasir.id;
+}
+
+function endEditKasir() {
+  editKasir = null;
+  cart = [];
+  lastTransactionChange = null;
+  selectedCartIndex = -1;
+  const disc = document.getElementById('discount-input');
+  if (disc) disc.value = 0;
+  renderCart();
+}
+
+async function cancelEditKasir() {
+  if (!editKasir) return;
+  if (!(await showAppConfirm(`Batalkan edit transaksi ${editKasir.id}?\n\nKeranjang dikosongkan dan transaksi aslinya tetap seperti semula.`, { title: 'Batal Edit Transaksi', confirmText: 'Ya, Batalkan Edit', cancelText: 'Lanjut Mengedit' }))) return;
+  closeEditTransactionModal();
+  endEditKasir();
+  focusSearchInput();
+}
+
+async function editTransactionInPos(txId) {
+  const tx = transactions.find(t => t && t.id === txId);
+  if (!tx) { alert('Transaksi tidak ditemukan!'); return; }
+  // Tanpa izin Edit Transaksi: Owner bisa menyetujui di tempat dengan PIN-nya
+  if (!canPerformAction('editTx') && !(await pastikanOwner('mengedit transaksi ini'))) return;
+  if (tx.is_manual_debt) { openManualDebtModal(txId); return; }
+  if (!Array.isArray(tx.items) || tx.items.length === 0) { alert('Transaksi ini tidak punya rincian barang, jadi tidak bisa diedit di halaman kasir.'); return; }
+  if (editKasir && editKasir.id === txId && cart.length > 0) { switchTab('pos'); return; }
+
+  if (cart.length > 0) {
+    const n = cart.length;
+    const lama = editKasir ? ` (sedang mengedit transaksi ${editKasir.id})` : '';
+    const ya = await showAppConfirm(`Di halaman kasir masih ada ${n} jenis barang di keranjang${lama}.\n\nJeda dulu keranjang itu? Barangnya aman di daftar Antrean dan bisa dilanjutkan lagi nanti.`, { title: 'Keranjang Masih Berisi', confirmText: 'Jeda & Edit Transaksi', cancelText: 'Batal', confirmClass: 'btn btn-primary', icon: '⏸️', isDanger: false });
+    if (!ya) return;
+    pushHeldCart(editKasir ? `Edit ${editKasir.id}` : '');
+  }
+
+  const cur = transactions.find(t => t && t.id === txId); // bisa berubah selama dialog terbuka
+  if (!cur || !Array.isArray(cur.items)) { alert('Transaksi tidak ditemukan!'); return; }
+  const used = new Set();
+  cart = JSON.parse(JSON.stringify(cur.items)).filter(Boolean).map(item => {
+    delete item.hargaAwal;
+    item.qty = Number(item.qty) || 1;
+    if (item.harga === undefined) item.harga = Number(item.harga_jual) || 0;
+    if (item.subtotal === undefined) item.subtotal = item.harga * item.qty;
+    let cid = item.cartId || item.id + (item.isPromo ? '_promo' : '_reguler');
+    while (used.has(cid)) cid += '_2';
+    used.add(cid); item.cartId = cid;
+    return { ...item, hargaAwal: { ...item } };
+  });
+  // Diskon (%) tidak dicatat di transaksi, jadi dihitung balik dari selisih total
+  const sum = cart.reduce((a, it) => a + (Number(it.subtotal) || 0), 0);
+  let diskon = sum > 0 ? (1 - (Number(cur.total) || 0) / sum) * 100 : 0;
+  if (!(diskon >= 0.5)) diskon = 0;
+  editKasir = { id: txId, diskon, diskonInput: Math.round(diskon) };
+  lastTransactionChange = null;
+  selectedCartIndex = -1;
+  const disc = document.getElementById('discount-input');
+  if (disc) disc.value = editKasir.diskonInput;
+  switchTab('pos');
 }
 
 async function clearCart() {
+  if (editKasir) return cancelEditKasir();
   if (cart.length === 0 && lastTransactionChange === null) return;
   if (cart.length > 0 && !(await showAppConfirm("Apakah Anda yakin ingin mengosongkan keranjang belanja?"))) return;
   cart = [];
@@ -10393,6 +10924,7 @@ async function clearCart() {
 
 function renderCart() {
   saveCart();
+  renderEditKasirBanner();
   const container = document.getElementById('cart-list');
   container.innerHTML = '';
   
@@ -10624,11 +11156,12 @@ function calculateTotal() {
   const discountInput = document.getElementById('discount-input');
   let discountPercent = parseInt(discountInput.value) || 0;
   if (!appConfig.showDiscountPos) discountPercent = 0;
+  if (editKasir && (!appConfig.showDiscountPos || discountPercent === editKasir.diskonInput)) discountPercent = editKasir.diskon;
   if (discountPercent < 0) discountPercent = 0;
   if (discountPercent > 100) discountPercent = 100;
   
   const discountAmount = (discountPercent / 100) * subtotal;
-  globalTotal = subtotal - discountAmount;
+  globalTotal = Math.round(subtotal - discountAmount); // rupiah utuh
   
   document.getElementById('subtotal-val').textContent = `Rp ${formatRupiah(subtotal)}`;
   document.getElementById('total-val').textContent = `Rp ${formatRupiah(globalTotal)}`;
@@ -10771,6 +11304,7 @@ function openPaymentModal() {
   
   const payModal = document.getElementById('payment-modal');
   if (payModal) { payModal.style.display = 'flex'; payModal.classList.add('active'); }
+  if (editKasir) isiPembayaranDariTransaksiLama();
   setTimeout(() => {
     if (appConfig.customerMode) {
       const custInput = document.getElementById('customer-name-input');
@@ -10819,7 +11353,7 @@ function onPaymentMethodChange(val) {
     const chkUseSavings = document.getElementById('chk-use-savings-payment');
     if (chkUseSavings && chkUseSavings.checked) {
       const custName = (document.getElementById('customer-name-input')?.value || '').trim();
-      const cust = customers.find(c => c.nama && c.nama.toLowerCase() === custName.toLowerCase());
+      const cust = anggotaKasir(custName);
       const custSavingsBal = Number(cust?.saldo_tabungan) || 0;
       remAfterDeduct = Math.max(0, remAfterDeduct - Math.min(custSavingsBal, remAfterDeduct));
     }
@@ -10869,7 +11403,7 @@ function onPaymentStatusChange(val) {
   } else {
     // Jika kembali ke Lunas, munculkan kembali panel voucher jika mode voucher
     const custName = (document.getElementById('customer-name-input')?.value || '').trim();
-    const cust = customers.find(c => c.nama && c.nama.toLowerCase() === custName.toLowerCase());
+    const cust = anggotaKasir(custName);
     if (cust) {
       if (loyaltySettings.rewardMode === 'voucher') {
         if (voucherInfoContainer) voucherInfoContainer.style.display = 'block';
@@ -10905,7 +11439,8 @@ function formatAndCalculateChange() {
   calculateChange();
 }
 
-function calculateChange() {
+function calculateChange() { return hitungTanpaTransaksiLama(calculateChangeInti); }
+function calculateChangeInti() {
   const cashInput = document.getElementById('cash-received');
   const changeVal = document.getElementById('change-val');
   const btnSubmit = document.getElementById('btn-submit-payment');
@@ -10917,7 +11452,7 @@ function calculateChange() {
 
   const isVoucherMode = (loyaltySettings.rewardMode === 'voucher');
   const selectedCustomerName = document.getElementById('customer-name-input').value.trim();
-  const customer = customers.find(c => c.nama && c.nama.toLowerCase() === selectedCustomerName.toLowerCase());
+  const customer = anggotaKasir(selectedCustomerName);
 
   let pointDiscount = 0;
   let voucherDiscount = 0;
@@ -11122,7 +11657,7 @@ function setQuickCash(amount) {
     const chkUseSavings = document.getElementById('chk-use-savings-payment');
     if (chkUseSavings && chkUseSavings.checked) {
       const selectedCustomerName = document.getElementById('customer-name-input')?.value?.trim();
-      const customer = customers.find(c => c.nama && c.nama.toLowerCase() === selectedCustomerName.toLowerCase());
+      const customer = anggotaKasir(selectedCustomerName);
       const custSavingsBal = Number(customer?.saldo_tabungan) || 0;
       remAfterDisc = Math.max(0, remAfterDisc - Math.min(custSavingsBal, remAfterDisc));
     }
@@ -11150,6 +11685,9 @@ function uniqueTxId(base) {
 
 async function processCheckout() {
   if (cart.length === 0) return;
+  // Sedang mengedit: hasilnya MENGGANTI transaksi lama (nomor & waktu sama), tidak pernah jadi penjualan baru
+  const txLama = editKasir ? transactions.find(t => t && t.id === editKasir.id) : null;
+  if (editKasir && !txLama) { alert('Transaksi ini sudah dihapus dari perangkat lain, jadi perubahannya tidak bisa disimpan. Tekan Batal Edit di halaman kasir.'); return; }
   // Cegah double-submit jika tombol diklik dua kali cepat
   if (isCheckingOut) return;
   isCheckingOut = true;
@@ -11158,7 +11696,9 @@ async function processCheckout() {
   const btnSubmit = document.getElementById('btn-submit-payment') || document.getElementById('btn-checkout-submit');
   if (btnSubmit) btnSubmit.disabled = true;
 
+  let batalLepas = null, selesaiBayar = false;
   try {
+  if (txLama) batalLepas = lepasEfekTransaksi(txLama); // dikembalikan lagi di "finally" bila pembayaran tidak jadi
   const method = document.getElementById('payment-method-select').value;
   const status = document.getElementById('payment-status-select').value;
   const customerName = document.getElementById('customer-name-input').value.trim();
@@ -11192,7 +11732,13 @@ async function processCheckout() {
   }
   
   // Ambil data pelanggan (jika ada)
-  const customer = customers.find(c => c.nama.toLowerCase() === customerName.toLowerCase());
+  if (anggotaSenama(customerName).length > 1 && !anggotaSenama(customerName).some(c => c.id === anggotaDipilihId)) {
+    alert(`⚠️ Ada ${anggotaSenama(customerName).length} anggota bernama "${customerName}".\nPilih orangnya dari daftar supaya poin, saldo, atau bon tidak salah orang.`);
+    if (btnSubmit) btnSubmit.disabled = false;
+    isCheckingOut = false;
+    return;
+  }
+  const customer = anggotaKasir(customerName);
   const isVoucherMode = (loyaltySettings.rewardMode === 'voucher');
   
   let pointDiscount = 0;
@@ -11299,7 +11845,7 @@ async function processCheckout() {
   const dd = String(now.getDate()).padStart(2, '0');
   const MM = String(now.getMonth() + 1).padStart(2, '0');
   const yy = now.getFullYear().toString().slice(-2);
-  const txId = uniqueTxId(`${hh}${mm}${ss}${dd}${MM}${yy}`);
+  const txId = txLama ? txLama.id : uniqueTxId(`${hh}${mm}${ss}${dd}${MM}${yy}`);
   
   let jatuhTempo = null;
   let catatanBon = '';
@@ -11343,11 +11889,29 @@ async function processCheckout() {
       bayar: Math.min(cash, finalTotalToPay),
       metode: method,
       kasir: activeCashier,
+      id_shift: idShiftKini(),
       catatan: 'Uang Muka / DP awal'
     }] : [],
     id_shift: activeShift ? activeShift.id_shift : null
   };
   
+  selesaiBayar = true;
+  if (txLama) {
+    const t = txLama;
+    Object.assign(transaction, { waktu: t.waktu, id_shift: t.id_shift !== undefined ? t.id_shift : transaction.id_shift, kasir: t.kasir || transaction.kasir, waktu_koreksi: now.toISOString(), kasir_koreksi: activeCashier || 'Kasir' });
+    transaction.items = transaction.items.map(it => { const x = { ...it }; delete x.hargaAwal; return x; });
+    if (Array.isArray(t.riwayat_pelunasan) && t.riwayat_pelunasan.length) transaction.riwayat_pelunasan = t.riwayat_pelunasan;
+    Object.keys(t).forEach(k => { if (!(k in transaction) && k !== 'poin_didapat') transaction[k] = t[k]; });
+    catatKoreksiKas(transaction, kasTunaiTransaksi(t));
+    const cl = batalLepas.anggota;
+    if (cl && Number(t.bayar_tabungan) > 0) {
+      if (!Array.isArray(cl.riwayat_tabungan)) cl.riwayat_tabungan = [];
+      cl.riwayat_tabungan.push({ waktu: now.toISOString(), tipe: 'koreksi_kembali', nominal: Number(t.bayar_tabungan), sisa_saldo: cl.saldo_tabungan, catatan: `Pengembalian Saldo Koreksi Transaksi #${t.id}`, kasir: activeCashier || 'Kasir' });
+    }
+    if (cl && cl !== customer) { saveCustomersLocally(); saveCustomerCloud(cl); }
+    if (Number(t.voucher_ditukar) > 0) saveCustomVouchersLocally();
+  }
+
   // Update data reward & tabungan pelanggan
   if (customer) {
     if (isVoucherMode) {
@@ -11404,7 +11968,23 @@ async function processCheckout() {
   const customersSnapshot = JSON.parse(JSON.stringify(customers));
 
   // 1. Kurangi stok produk secara lokal (termasuk komponen dalam paket bundling) dengan metode FEFO
-  cart.forEach(cartItem => {
+  if (txLama) {
+    // Edit: stok hanya bergeser sebesar selisih isi lama dan isi baru
+    const lama = itemPcsMap(txLama.items), baru = itemPcsMap(cart);
+    const promo = (list) => { const m = new Map(); (Array.isArray(list) ? list : []).forEach(it => { if (it && it.isPromo && !it.isBonus) m.set(String(it.id), (m.get(String(it.id)) || 0) + (Number(it.qty) || 0)); }); return m; };
+    const pLama = promo(txLama.items), pBaru = promo(cart);
+    new Set([...lama.keys(), ...baru.keys()]).forEach(id => {
+      const prod = products.find(x => String(x.id) === id); if (!prod) return;
+      const selisih = (baru.get(id) || 0) - (lama.get(id) || 0);
+      if (selisih) prod.stok = Math.max(0, (Number(prod.stok) || 0) - selisih);
+      if (selisih > 0 && typeof deductProductBatchesFEFO === 'function') deductProductBatchesFEFO(prod, selisih);
+      const kuota = (pBaru.get(id) || 0) - (pLama.get(id) || 0);
+      if (kuota && ((parseInt(prod.kuota_diskon) || 0) > 0 || kuota < 0)) {
+        prod.kuota_diskon = Math.max(0, (parseInt(prod.kuota_diskon) || 0) - kuota);
+        if (prod.kuota_diskon === 0) prod.harga_diskon = 0;
+      }
+    });
+  } else cart.forEach(cartItem => {
     if (cartItem.isBundle && Array.isArray(cartItem.bundleItems)) {
       cartItem.bundleItems.forEach(bComp => {
         const compProd = products.find(p => p.id === bComp.productId);
@@ -11440,7 +12020,8 @@ async function processCheckout() {
   });
 
   // 2. Simpan transaksi ke riwayat lokal (unshift di awal agar ada di paling atas)
-  transactions.unshift(transaction);
+  const idxLama = txLama ? transactions.findIndex(t => t && t.id === txLama.id) : -1;
+  if (idxLama >= 0) transactions[idxLama] = transaction; else transactions.unshift(transaction);
 
   try {
     saveProductsLocally();
@@ -11449,7 +12030,7 @@ async function processCheckout() {
     // ROLLBACK ATOMIK: Kembalikan kondisi stok, pelanggan/poin, dan batalkan transaksi dari array
     products = productsSnapshot;
     customers = customersSnapshot;
-    transactions.shift();
+    if (idxLama >= 0) transactions[idxLama] = txLama; else transactions.shift();
     saveProductsLocally();
     saveCustomersLocally();
     console.error("Gagal menyimpan transaksi/stok ke LocalStorage. Transaksi di-rollback:", storageErr);
@@ -11459,7 +12040,12 @@ async function processCheckout() {
 
   // Sync ke weeklyTrendData agar grafik 7 hari tetap akurat secara real-time
   if (weeklyTrendData.length > 0) {
-    weeklyTrendData.push(transaction);
+    const w = txLama ? weeklyTrendData.findIndex(t => t && t.id === txId) : -1;
+    if (w >= 0) weeklyTrendData[w] = transaction; else if (!txLama) weeklyTrendData.push(transaction);
+  }
+  if (txLama && Array.isArray(analyticsTransactions)) {
+    const w = analyticsTransactions.findIndex(t => t && t.id === txId);
+    if (w >= 0) analyticsTransactions[w] = JSON.parse(JSON.stringify(transaction));
   }
 
   // 3. Tutup modal pembayaran & Kosongkan keranjang — SECEPATNYA agar tidak ada jeda ke kasir
@@ -11467,6 +12053,7 @@ async function processCheckout() {
   if (pModal) { pModal.classList.remove('active'); pModal.style.display = 'none'; }
   const lastCart = [...cart];
   lastTransactionChange = change;
+  editKasir = null;
   cart = [];
   renderCart();
 
@@ -11512,8 +12099,9 @@ async function processCheckout() {
       cloudUpdates[getStorePath('transactions/' + cleanTx.id)] = cleanTx;
 
       // Update stok produk & komponen paket bundling di RTDB toko
-      if (Array.isArray(cleanTx.items)) {
-        cleanTx.items.forEach(it => {
+      const barangTerkait = [...(Array.isArray(cleanTx.items) ? cleanTx.items : []), ...(txLama && Array.isArray(txLama.items) ? txLama.items : [])];
+      if (barangTerkait.length) {
+        barangTerkait.forEach(it => {
           if (it.isBundle && Array.isArray(it.bundleItems)) {
             it.bundleItems.forEach(bComp => {
               const compProd = products.find(p => String(p.id) === String(bComp.productId));
@@ -11550,6 +12138,7 @@ async function processCheckout() {
     console.error('[Checkout] Error tidak terduga:', err);
     alert('Terjadi kesalahan saat memproses pembayaran. Silakan coba lagi.');
   } finally {
+    if (batalLepas && !selesaiBayar) batalLepas();
     // Reset flag dan aktifkan kembali tombol setelah proses selesai
     isCheckingOut = false;
     const btnSubmitFinal = document.getElementById('btn-submit-payment') || document.getElementById('btn-checkout-submit');
@@ -11594,7 +12183,8 @@ function formatLine(left, right, width = 25) {
   right = right || "";
   const spaceNeeded = width - left.length - right.length;
   if (spaceNeeded <= 0) {
-    return left + " " + right;
+    // Tidak muat sebaris: keterangan di atas, isinya rata kanan di bawah (dulu terpotong di tepi kertas)
+    return [...wrapText(left.trim(), width), ...wrapText(String(right).trim(), width).map(x => x.padStart(width))].join("\n");
   }
   return left + " ".repeat(spaceNeeded) + right;
 }
@@ -11768,6 +12358,11 @@ function generatePlainTextReceipt(tx, items) {
     const qtyPriceStr = `${info.totalPcs}x @Rp ${formatRupiah(info.unitPcsPrice)} =`;
     const totalItemStr = `Rp ${formatRupiah(info.itemTotal)}`;
     const plainLineText = qtyPriceStr + " " + totalItemStr;
+    if (plainLineText.length > width) {
+      text += (qtyPriceStr.length <= width ? qtyPriceStr : wrapText(qtyPriceStr, width).join("\n")) + "\n<b>" + totalItemStr.padStart(width) + "</b>\n";
+      if (index < items.length - 1) text += centerText("-".repeat(width), width) + "\n";
+      return;
+    }
     const leftPadding = Math.floor((width - plainLineText.length) / 2);
     const paddedLine = " ".repeat(Math.max(0, leftPadding)) + qtyPriceStr + " <b>" + totalItemStr + "</b>";
     text += paddedLine + "\n";
@@ -11905,7 +12500,7 @@ function showReceipt(tx, items) {
 
     let memberCode = tx.id_pelanggan;
     if (!memberCode && typeof customers !== 'undefined') {
-      const foundC = customers.find(c => c.nama === tx.nama_pelanggan);
+      const foundC = anggotaTransaksi(tx);
       if (foundC) memberCode = foundC.kode_anggota || foundC.id;
     }
 
@@ -12012,7 +12607,7 @@ function showReceipt(tx, items) {
   if (crmInfo) {
     if (tx.nama_pelanggan) {
       crmInfo.style.display = 'block';
-      const customer = customers.find(c => c.nama === tx.nama_pelanggan);
+      const customer = anggotaTransaksi(tx);
       const isVoucherTx = (tx.reward_mode === 'voucher' || tx.diskon_voucher > 0 || (customer && getCustomerCustomVouchers(customer).length > 0));
       
       const ptsBlock = document.getElementById('rec-crm-points-block');
@@ -12389,7 +12984,7 @@ function printDeliveryNoteForTransaction(tx, items) {
         <td style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: center; font-weight: bold; font-size: 12px;">
           ${detailPcs}
         </td>
-        <td style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace;">
+        <td style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; white-space: nowrap;">
           Rp ${formatRupiah(price)}
         </td>
         <td style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; font-weight: bold; color: #0f172a;">
@@ -12493,10 +13088,10 @@ function printDeliveryNoteForTransaction(tx, items) {
           <tr>
             <th style="width: 35px; text-align: center;">No</th>
             <th style="text-align: left;">Nama Barang &amp; Spesifikasi</th>
-            <th style="width: 140px; text-align: center;">Qty &amp; Satuan</th>
-            <th style="width: 110px; text-align: right;">Harga Satuan</th>
-            <th style="width: 120px; text-align: right;">Total Nilai</th>
-            <th style="width: 100px; text-align: center;">Kondisi</th>
+            <th style="width: 15%; text-align: center;">Qty &amp; Satuan</th>
+            <th style="width: 14%; text-align: right;">Harga Satuan</th>
+            <th style="width: 16%; text-align: right;">Total Nilai</th>
+            <th style="width: 11%; text-align: center;">Kondisi</th>
           </tr>
         </thead>
         <tbody>
@@ -13770,7 +14365,8 @@ async function saveProduct(event) {
   const promoGetYInput = isBuyGetActive ? ((parseInt(document.getElementById('prod-promo-get-y') ? document.getElementById('prod-promo-get-y').value : 0) || 0)) : 0;
 
   // 1. Validasi Stok Tidak Boleh Negatif
-  if (stockInput < 0) {
+  const stokTidakDiubah = editIndex > -1 && productFormOpened && stockInput === productFormOpened.stok; // stok minus karena jualan: boleh ubah data lain
+  if (stockInput < 0 && !stokTidakDiubah) {
     alert("⛔ Stok produk tidak boleh berupa angka minus / negatif!");
     const stockEl = document.getElementById('prod-stock');
     if (stockEl) {
@@ -13844,7 +14440,7 @@ async function saveProduct(event) {
   // pengguna (selisih terhadap angka saat formulir dibuka) ke stok terbaru.
   if (editIndex > -1 && targetIndex > -1 && productFormOpened && productFormOpened.id === products[targetIndex].id) {
     const cur = products[targetIndex];
-    if (typeof cur.stok === 'number') stockInput = Math.max(0, cur.stok + (stockInput - productFormOpened.stok));
+    if (typeof cur.stok === 'number') stockInput = stokTidakDiubah ? cur.stok : Math.max(0, cur.stok + (stockInput - productFormOpened.stok));
     promoQuotaInput = Math.max(0, (parseInt(cur.kuota_diskon) || 0) + (promoQuotaInput - productFormOpened.kuota));
   }
 
@@ -13937,7 +14533,9 @@ async function saveProduct(event) {
     }
   }
 
+  const produkLama = targetIndex > -1 ? products[targetIndex] : null;
   const productData = {
+    ...(produkLama || {}), // data lain (mis. daftar batch kadaluarsa) ikut terbawa
     id: idInput,
     nama: nameInput,
     kategori: categoryInput,
@@ -13971,6 +14569,17 @@ async function saveProduct(event) {
     harga_turun_at: (isPriceChanged && priceSellInput < oldPrice) ? new Date().toISOString() : ((targetIndex > -1 && products[targetIndex]?.harga_turun_at) ? products[targetIndex].harga_turun_at : null)
   };
   
+  if (produkLama && Array.isArray(produkLama.batches)) {
+    const b = produkLama.batches.map(x => ({ ...x })).filter(x => Number(x.qty) > 0);
+    // Tanggal kadaluarsa diganti di formulir = batch paling awal yang diganti
+    if (expiryInput !== (produkLama.tanggal_kadaluarsa || '')) { if (b.length) b[0].expired = expiryInput; else if (stockInput > 0) b.push({ qty: stockInput, expired: expiryInput }); }
+    productData.batches = b;
+    const beda = stockInput - (Number(produkLama.stok) || 0);
+    if (beda > 0) addProductBatch(productData, beda, expiryInput);
+    else if (beda < 0) deductProductBatchesFEFO(productData, -beda);
+    productData.tanggal_kadaluarsa = (b.length && productData.batches[0] && productData.batches[0].expired) || expiryInput;
+  }
+
   if (targetIndex > -1) {
     products[targetIndex] = productData;
   } else {
@@ -14011,16 +14620,11 @@ function toggleMultiUnitFields() {
   const chk = document.getElementById('chk-prod-enable-box');
   const fields = document.getElementById('prod-box-fields');
   const addBtn = document.getElementById('btn-add-unit-tier');
-  const container = document.getElementById('multi-units-container');
   const isEnabled = chk ? chk.checked : false;
 
   if (fields) fields.style.display = isEnabled ? 'flex' : 'none';
   if (addBtn) addBtn.style.display = isEnabled ? 'inline-block' : 'none';
-
-  // Jika dicentang dan kontainer baris masih kosong sama sekali, otomatis tambahkan 1 baris awal
-  if (isEnabled && container && container.querySelectorAll('.multi-unit-row').length === 0) {
-    addMultiUnitRow('', '', '', '');
-  }
+  // Kolom isian hanya muncul saat "+ Tambah Satuan Lain" diklik (tidak ada baris kosong otomatis)
 }
 
 function toggleBoxPackagingFields() {
@@ -14117,6 +14721,7 @@ function addMultiUnitRow(name = '', ratio = '', price = '', barcode = '') {
 
   container.appendChild(row);
   updateMultiUnitRowHint(row);
+  if (arguments.length === 0) row.querySelector('.unit-name-input').focus(); // dari tombol: langsung siap diketik
 }
 
 function getProductMultiUnitsFromForm() {
@@ -14298,6 +14903,7 @@ function editProduct(index) {
   populateRackSelect(p.rak || '');
   document.getElementById('prod-price-buy').value = p.harga_beli || 0;
   document.getElementById('prod-price-sell').value = p.harga_jual || 0;
+  document.getElementById('prod-stock').min = Math.min(0, Number(p.stok) || 0);
   document.getElementById('prod-stock').value = p.stok;
   document.getElementById('prod-barcode').value = p.barcode || '';
   document.getElementById('prod-expiry').value = p.tanggal_kadaluarsa || '';
@@ -14360,6 +14966,8 @@ function generateNextProductId() {
 }
 
 function resetProductForm() {
+  const kolomStok = document.getElementById('prod-stock');
+  if (kolomStok) kolomStok.min = 0;
   document.getElementById('edit-index').value = "-1";
   
   const nextId = generateNextProductId();
@@ -14943,7 +15551,7 @@ function canAccessTab(tabName) {
   // Tab POS kasir selalu diizinkan untuk siapa saja yang sudah login
   if (tabName === 'pos') return true;
 
-  // Cari hak akses staf aktif
+  if (currentUserRole !== 'staff') return false; // belum memasukkan PIN
   const staff = staffAccounts.find(s => s.name === activeCashier);
   if (!staff || !staff.permissions) return false;
 
@@ -14955,9 +15563,64 @@ function canAccessTab(tabName) {
 function canPerformAction(actionKey) {
   if (!isStaffLoginEnabled) return true;
   if (currentUserRole === 'owner') return true;
+  if (currentUserRole !== 'staff') return false; // belum memasukkan PIN
   const staff = staffAccounts.find(s => s.name === activeCashier);
   if (!staff || !staff.permissions) return false;
   return !!staff.permissions[actionKey];
+}
+
+// ─── PENJAGA PIN ───
+// 5x salah berturut-turut: tunggu 60 detik
+function pinTerkunci() {
+  const k = safeJsonParse('kasir_pin_salah', { n: 0, sampai: 0 });
+  const sisa = Math.min(60, Math.ceil((k.sampai - Date.now()) / 1000));
+  if (sisa > 0) { alert(`⛔ PIN salah 5 kali. Tunggu ${sisa} detik sebelum mencoba lagi.`); return true; }
+  return false;
+}
+function catatPin(benar) {
+  if (benar) { localStorage.removeItem('kasir_pin_salah'); return; }
+  const k = safeJsonParse('kasir_pin_salah', { n: 0, sampai: 0 });
+  k.n = (Number(k.n) || 0) + 1;
+  if (k.n >= 5) { k.n = 0; k.sampai = Date.now() + 60000; }
+  localStorage.setItem('kasir_pin_salah', JSON.stringify(k));
+}
+const pinSah = p => /^\d{4,6}$/.test(p); // layar masuk hanya punya tombol angka
+
+// Tindakan khusus Owner: karyawan yang punya izin menu Pengaturan pun tetap harus memasukkan PIN Owner
+async function pastikanOwner(untuk) {
+  if (!isStaffLoginEnabled || currentUserRole === 'owner') return true;
+  if (pinTerkunci()) return false;
+  const pin = await showAppPrompt(`Masukkan PIN Owner untuk ${untuk}:`, '', { title: 'Khusus Owner', inputType: 'password' });
+  if (pin === null || pin === undefined || pin === '') return false;
+  const benar = String(pin).trim() === String(ownerPin || '1234');
+  catatPin(benar);
+  if (!benar) alert('⛔ PIN Owner salah.');
+  return benar;
+}
+
+// Wajib Login dinyalakan dari perangkat lain (atau perangkat baru): langsung minta PIN, tidak menunggu dibuka ulang
+function terapkanWajibLogin(nyala) {
+  const baruNyala = nyala && !isStaffLoginEnabled;
+  isStaffLoginEnabled = nyala;
+  localStorage.setItem('kasir_staff_login_enabled', JSON.stringify(nyala));
+  if (baruNyala) keluarAkun();
+  if (!nyala && !currentUserRole) {
+    currentUserRole = 'owner';
+    activeCashier = activeCashier || (staffAccounts[0] && staffAccounts[0].name) || 'Kasir Utama';
+    updateCashierAuthUI();
+  }
+  if (!nyala && isLoginModalForced) { isLoginModalForced = false; closeCashierLoginModal(); }
+}
+
+// Kunci aplikasi: hapus sesi lalu tampilkan layar PIN
+function keluarAkun() {
+  activeCashier = '';
+  currentUserRole = '';
+  localStorage.removeItem('kasir_active_cashier');
+  localStorage.removeItem('kasir_current_user_role');
+  updateCashierAuthUI();
+  updateShiftStatusUI();
+  openCashierLoginModal(true);
 }
 
 // Perbarui badge tampilan kasir di Navbar & kontrol tombol Logout
@@ -14970,7 +15633,7 @@ async function updateCashierAuthUI() {
   const sheetAuthItem = document.getElementById('m3-sheet-auth-item');
 
   if (chkLogin) chkLogin.checked = !!isStaffLoginEnabled;
-  if (ownerPinInput) ownerPinInput.value = ownerPin || '1234';
+  if (ownerPinInput && document.activeElement !== ownerPinInput) { ownerPinInput.value = ''; ownerPinInput.placeholder = 'PIN baru'; }
 
   if (!isStaffLoginEnabled) {
     // JIKA FITUR LOGIN DIMATIKAN:
@@ -15013,6 +15676,7 @@ async function updateCashierAuthUI() {
 
   // Terapkan izin akses menu tab
   applyTabVisibilityByPermissions();
+  updateShiftStatusUI();
 }
 
 // Tombol Logout Kasir
@@ -15029,16 +15693,7 @@ async function logoutCashier() {
     return;
   }
 
-  // Reset sesi aktif
-  activeCashier = '';
-  currentUserRole = '';
-  localStorage.removeItem('kasir_active_cashier');
-  localStorage.removeItem('kasir_current_user_role');
-
-  updateCashierAuthUI();
-
-  // Langsung tampilkan modal login PIN (wajib)
-  openCashierLoginModal(true);
+  keluarAkun();
 }
 
 // Terapkan visibility tombol tab sesuai izin karyawan
@@ -15050,6 +15705,7 @@ function applyTabVisibilityByPermissions() {
       if (canAccessTab(tabId)) {
         btn.style.opacity = '1';
         btn.style.pointerEvents = 'auto';
+        if (btn.title === 'Akses Terkunci (Khusus Owner)') btn.title = '';
       } else {
         btn.style.opacity = '0.35';
         btn.title = 'Akses Terkunci (Khusus Owner)';
@@ -15104,17 +15760,11 @@ function openCashierLoginModal(isForced = false) {
 function renderMasterShiftOptions() {
   const shiftSelect = document.getElementById('login-shift-select');
   if (!shiftSelect) return;
-
-  const s1 = masterShiftSchedule.shift1 || { name: 'Shift 1 (Pagi)', start: '07:00', end: '15:00' };
-  const s2 = masterShiftSchedule.shift2 || { name: 'Shift 2 (Siang)', start: '15:00', end: '21:00' };
-  const s3 = masterShiftSchedule.shift3 || { name: 'Shift 3 (Malam)', start: '21:00', end: '07:00' };
-
-  shiftSelect.innerHTML = `
-    <option value="${escapeHtml(s1.name)} (${s1.start} - ${s1.end})">🌅 ${escapeHtml(s1.name)} (${s1.start} - ${s1.end})</option>
-    <option value="${escapeHtml(s2.name)} (${s2.start} - ${s2.end})">☀️ ${escapeHtml(s2.name)} (${s2.start} - ${s2.end})</option>
-    <option value="${escapeHtml(s3.name)} (${s3.start} - ${s3.end})">🌙 ${escapeHtml(s3.name)} (${s3.start} - ${s3.end})</option>
-    <option value="Shift Fleksibel / Full Day">🕒 Shift Fleksibel / Full Day</option>
-  `;
+  const akun = document.getElementById('login-cashier-select')?.value;
+  const berjalan = getStaffActiveShift(akun || '-');
+  const staff = staffAccounts.find(s => s.name === akun);
+  isiPilihanJadwal(shiftSelect, berjalan ? berjalan.jenis_shift : (staff ? staff.assignedShift : ''), false);
+  isiPilihanJadwal(document.getElementById('new-cashier-shift'), document.getElementById('new-cashier-shift')?.value, true);
 }
 
 function closeCashierLoginModal() {
@@ -15146,6 +15796,7 @@ function onLoginAccountSelected() {
   }
 
   // Jika Karyawan/Kasir: Cek apakah karyawan ini sudah punya shift yang sedang berjalan (aktif)
+  renderMasterShiftOptions();
   const existingShift = getStaffActiveShift(selected);
   if (existingShift) {
     // SHIFT SUDAH BERJALAN: Kunci pilihan shift & modal (tidak boleh diubah sebelum ditutup)
@@ -15158,7 +15809,7 @@ function onLoginAccountSelected() {
         infoBadge.style.cssText = 'background: rgba(22, 163, 74, 0.1); border: 1px solid #16a34a; color: #16a34a; font-size: 0.78rem; font-weight: 700; padding: 6px 10px; border-radius: 6px; margin-top: 4px;';
         shiftCont.appendChild(infoBadge);
       }
-      infoBadge.innerHTML = `🔒 Shift Berjalan: <strong>${existingShift.jenis_shift}</strong><br><span style="font-size: 0.72rem; font-weight: 500; color: var(--text-muted);">Shift tidak dapat diganti sampai shift ini ditutup.</span>`;
+      infoBadge.innerHTML = `🔒 Shift Berjalan: <strong>${escapeHtml(existingShift.jenis_shift)}</strong><br><span style="font-size: 0.72rem; font-weight: 500; color: var(--text-muted);">Shift tidak dapat diganti sampai shift ini ditutup.</span>`;
       infoBadge.style.display = 'block';
     }
     if (shiftSelect) {
@@ -15182,7 +15833,10 @@ function onLoginAccountSelected() {
     }
     if (modalCont) {
       modalCont.style.display = 'block';
-      if (modalInput) modalInput.value = '';
+      const lalu = shiftSebelumnya();
+      if (modalInput) modalInput.value = lalu ? formatRupiah(lalu.sisa_laci) : '';
+      const info = document.getElementById('login-info-titipan');
+      if (info) info.innerHTML = infoTitipanLaci();
     }
   }
 }
@@ -15216,16 +15870,11 @@ function submitCashierLogin() {
   const selectedAccount = select.value;
   const enteredPin = pinInput ? pinInput.value.trim() : '';
 
-  // CEK JIKA ADA KASIR SEBELUMNYA YANG MASIH AKTIF SHIFTNYA & BERBEDA AKUN
-  if (activeCashier && currentUserRole === 'staff' && selectedAccount !== activeCashier && selectedAccount !== '__OWNER__') {
-    const prevShift = getStaffActiveShift(activeCashier);
-    if (prevShift) {
-      alert(`⚠️ PERINGATAN GANTI KASIR:\nKasir "${activeCashier}" masih memiliki shift yang AKTIF!\n\nKasir sebelumnya wajib melakukan TUTUP SHIFT terlebih dahulu dan menghitung uang laci sebelum kasir baru dapat masuk.`);
-      const modal = document.getElementById('cashier-login-modal');
-      if (modal) modal.style.display = 'none';
-      openShiftModal();
-      return;
-    }
+  // Laci di komputer ini masih dipegang kasir lain: harus ditutup dulu (oleh kasir itu atau Owner)
+  bersihkanShiftBasi();
+  if (activeShift && selectedAccount !== '__OWNER__' && selectedAccount !== activeShift.nama_kasir) {
+    alert(`⚠️ Shift "${activeShift.nama_kasir}" di komputer ini belum ditutup.\n\nMinta ${activeShift.nama_kasir} masuk dengan PIN-nya lalu Tutup Shift. Bila orangnya sudah pulang, Owner bisa masuk dan menutup shift tersebut.`);
+    return;
   }
 
   // JIKA FITUR WAJIB LOGIN DIAKTIFKAN: Validasi PIN secara ketat!
@@ -15234,17 +15883,20 @@ function submitCashierLogin() {
       alert("⚠️ PIN Keamanan wajib diisi!");
       return;
     }
+    if (pinTerkunci()) return;
 
     if (selectedAccount === '__OWNER__') {
       const currentOwnerPin = (ownerPin || '1234').toString();
       if (enteredPin !== currentOwnerPin) {
+        catatPin(false);
         alert("❌ PIN Owner SALAH! Silakan masukkan PIN Owner yang benar.");
         if (pinInput) pinInput.value = '';
         return;
       }
       currentUserRole = 'owner';
       activeCashier = 'Owner Toko';
-      alert("✅ PIN Benar! Selamat datang, Owner Toko.");
+      catatPin(true);
+      alert("✅ PIN Benar! Selamat datang, Owner Toko." + (currentOwnerPin === '1234' ? "\n\n⚠️ PIN Owner masih bawaan (1234). Segera ganti di Pengaturan." : ''));
     } else {
       const staff = staffAccounts.find(s => s.name === selectedAccount);
       if (!staff) {
@@ -15254,11 +15906,13 @@ function submitCashierLogin() {
 
       const expectedPin = (staff.pin || '1234').toString();
       if (enteredPin !== expectedPin) {
+        catatPin(false);
         alert(`❌ PIN Kasir untuk "${staff.name}" SALAH!\nSilakan coba lagi atau tanyakan ke Owner.`);
         if (pinInput) pinInput.value = '';
         return;
       }
 
+      catatPin(true);
       currentUserRole = 'staff';
       activeCashier = staff.name;
     }
@@ -15275,7 +15929,6 @@ function submitCashierLogin() {
 
   // Jika yang login adalah Karyawan / Kasir: Buka Shift Baru HANYA JIKA BELUM ADA SHIFT AKTIF
   if (currentUserRole === 'staff') {
-    const staff = staffAccounts.find(s => s.name === activeCashier);
     const existingShift = getStaffActiveShift(activeCashier);
 
     if (existingShift) {
@@ -15290,27 +15943,9 @@ function submitCashierLogin() {
       const modalRaw = modalAwalInput ? modalAwalInput.value.replace(/\./g, '') : '0';
       const modalAwal = parseFloat(modalRaw) || 0;
 
-      const newShiftSession = {
-        id_shift: 'SH-' + Date.now().toString().slice(-8),
-        nama_kasir: activeCashier,
-        terminal: posTerminalName || 'Kasir 1',
-        jenis_shift: chosenShift,
-        waktu_buka: new Date().toISOString(),
-        modal_awal: modalAwal,
-        status: 'aktif'
-      };
-
-      if (staff) {
-        staff.shiftStatus = 'aktif';
-        staff.shiftData = newShiftSession;
-        staff.assignedShift = chosenShift;
-        localStorage.setItem('kasir_staff_accounts', JSON.stringify(staffAccounts));
-      }
-
-      activeShift = newShiftSession;
-      localStorage.setItem('kasir_active_shift', JSON.stringify(activeShift));
+      const s = buatShiftBaru(activeCashier, chosenShift, modalAwal);
       const termInfo = isMultiPosEnabled ? ` (${posTerminalName})` : '';
-      alert(`✅ Berhasil Masuk!\n👤 Kasir: ${activeCashier}${termInfo}\n🕒 Shift Baru: ${chosenShift}\n💵 Modal Laci: Rp ${formatRupiah(modalAwal)}`);
+      alert(`✅ Berhasil Masuk!\n👤 Kasir: ${activeCashier}${termInfo}\n🕒 Shift Baru: ${chosenShift}\n💵 Modal Laci: Rp ${formatRupiah(modalAwal)}` + (s.selisih_serah_terima ? `\n\n⚠️ Berbeda dengan sisa laci dari ${s.titipan_dari}: ${teksSelisih(s.selisih_serah_terima)}. Perbedaan ini dicatat.` : ''));
     }
   }
 
@@ -15354,7 +15989,7 @@ function saveSecuritySettingsCloud() {
 function saveStaffAccountsCloud() {
   if (firebaseDb && typeof getStorePath === 'function') {
     try {
-      firebaseDb.ref(getStorePath('staffAccounts')).set(staffAccounts).catch(err => {
+      firebaseDb.ref(getStorePath('staffAccounts')).set(staffAccounts.map(({ shiftStatus, shiftData, ...s }) => JSON.parse(JSON.stringify(s)))).catch(err => {
         console.warn('⚠️ Gagal sync akun karyawan ke cloud:', err.message);
       });
     } catch (e) {
@@ -15384,41 +16019,39 @@ async function toggleStaffLoginRequirement() {
   const enabled = chk ? chk.checked : false;
 
   // Jika ingin mengubah, minta konfirmasi PIN Owner jika sekarang bukan Owner
-  if (currentUserRole !== 'owner') {
-    const promptPin = await showAppPrompt("Masukkan PIN Owner untuk mengubah pengaturan keamanan ini:", "", { title: "Verifikasi PIN Owner", inputType: "password" });
-    if (promptPin !== ownerPin) {
-      alert("❌ PIN Owner salah. Perubahan dibatalkan.");
-      if (chk) chk.checked = isStaffLoginEnabled;
-      return;
-    }
+  if (!(await pastikanOwner('mengubah pengaturan keamanan ini'))) {
+    if (chk) chk.checked = isStaffLoginEnabled;
+    return;
   }
 
+  // Akun contoh yang PIN lamanya (1111/2222) belum pernah diganti disamakan menjadi 1234
+  const pinLama = { 'Kasir Utama': '1111', 'Kasir Shift 2': '2222' };
+  if (enabled && staffAccounts.some(s => pinLama[s.name] && s.pin === pinLama[s.name])) {
+    staffAccounts.forEach(s => { if (pinLama[s.name] && s.pin === pinLama[s.name]) s.pin = '1234'; });
+    localStorage.setItem('kasir_staff_accounts', JSON.stringify(staffAccounts));
+    saveStaffAccountsCloud();
+  }
   isStaffLoginEnabled = enabled;
   localStorage.setItem('kasir_staff_login_enabled', JSON.stringify(isStaffLoginEnabled));
   saveSecuritySettingsCloud();
   updateCashierAuthUI();
-  alert(`Pengaturan disimpan: Wajib Login ${isStaffLoginEnabled ? 'DIAKTIFKAN' : 'DINONAKTIFKAN'}. Data tersimpan ke Database.`);
+  alert(`Pengaturan disimpan: Wajib Login ${isStaffLoginEnabled ? 'DIAKTIFKAN' : 'DINONAKTIFKAN'}. Data tersimpan ke Database.` + (enabled ? (ownerPin || '1234') === '1234' ? '\n\n⚠️ PIN Owner masih bawaan (1234), sama dengan PIN bawaan karyawan. Segera ganti supaya karyawan tidak bisa masuk sebagai Owner.' : '' : ''));
 }
 
 // Simpan PIN Owner Baru
 async function saveOwnerPin() {
-  if (currentUserRole !== 'owner') {
-    const currentInput = await showAppPrompt("Masukkan PIN Owner lama:", "", { title: "Ubah PIN Owner", inputType: "password" });
-    if (currentInput !== ownerPin) {
-      alert("❌ PIN Owner salah.");
-      return;
-    }
-  }
+  if (!(await pastikanOwner('mengganti PIN Owner'))) return;
 
   const pinInput = document.getElementById('owner-pin-input');
   const newPin = pinInput.value.trim();
-  if (newPin.length < 4) {
-    alert("PIN Owner minimal 4 digit angka!");
+  if (!pinSah(newPin)) {
+    alert("⚠️ PIN Owner harus 4 sampai 6 angka!");
     return;
   }
 
   ownerPin = newPin;
   localStorage.setItem('kasir_owner_pin', ownerPin);
+  pinInput.value = '';
   saveSecuritySettingsCloud();
   alert("✅ PIN Owner berhasil diperbarui & disimpan ke Database!");
 }
@@ -15455,8 +16088,8 @@ async function resetOwnerPinWithMasterKey() {
     return;
   }
 
-  if (!newPin || newPin.length < 4) {
-    alert("PIN baru minimal harus 4 digit angka!");
+  if (!pinSah(newPin)) {
+    alert("⚠️ PIN baru harus 4 sampai 6 angka!");
     return;
   }
 
@@ -15472,6 +16105,8 @@ async function resetOwnerPinWithMasterKey() {
   localStorage.setItem('kasir_active_cashier', activeCashier);
 
   closeForgotPinModal();
+  isLoginModalForced = false;
+  localStorage.removeItem('kasir_pin_salah');
   closeCashierLoginModal();
   updateCashierAuthUI();
 
@@ -15487,11 +16122,10 @@ function contactAdminWhatsAppForPinReset() {
 }
 
 // Simpan Pengaturan Master Jam Shift Toko (Owner)
-function saveMasterShiftSettings() {
-  if (currentUserRole !== 'owner') {
-    alert("Hanya akun Owner yang berhak mengubah Master Jam Operasional Shift Toko.");
-    return;
-  }
+async function saveMasterShiftSettings() {
+  if (!(await pastikanOwner('mengubah jam shift toko'))) return;
+  const jadwalLama = daftarJadwalShift();
+  staffAccounts.forEach(s => { s.assignedShift = samakanJadwal(s.assignedShift); });
 
   const s1Start = document.getElementById('master-shift1-start')?.value || '07:00';
   const s1End = document.getElementById('master-shift1-end')?.value || '15:00';
@@ -15507,8 +16141,14 @@ function saveMasterShiftSettings() {
   };
 
   localStorage.setItem('kasir_master_shift_schedule', JSON.stringify(masterShiftSchedule));
+  // Jadwal karyawan yang memakai jam master ikut berubah
+  const jadwalBaru = daftarJadwalShift();
+  staffAccounts.forEach(s => { const i = jadwalLama.indexOf(s.assignedShift); if (i >= 0) s.assignedShift = jadwalBaru[i]; });
+  localStorage.setItem('kasir_staff_accounts', JSON.stringify(staffAccounts));
+  saveStaffAccountsCloud();
   saveSecuritySettingsCloud();
   renderMasterShiftOptions();
+  renderCashierSettingsList();
   alert("✅ Master Jam Operasional Shift Toko berhasil disimpan ke Database!\nKaryawan saat login akan otomatis memilih jadwal shift ini.");
 }
 
@@ -15598,14 +16238,14 @@ function toggleCustomShiftInputs(prefix) {
 }
 
 // Tambah Akun Karyawan Baru
-function addStaffAccount() {
+async function addStaffAccount() {
   const nameInput = document.getElementById('new-cashier-name');
   const pinInput = document.getElementById('new-cashier-pin');
   const shiftInput = document.getElementById('new-cashier-shift');
   const name = nameInput.value.trim();
-  const pin = pinInput.value.trim();
+  const pin = pinInput.value.trim() || '1234'; // dikosongkan = PIN bawaan
   
-  let assignedShift = shiftInput ? shiftInput.value : 'Shift Pagi (07:00 - 15:00)';
+  let assignedShift = (shiftInput && shiftInput.value) || daftarJadwalShift()[0];
   if (assignedShift === 'custom') {
     const start = document.getElementById('new-shift-start-time')?.value || '08:00';
     const end = document.getElementById('new-shift-end-time')?.value || '16:00';
@@ -15625,17 +16265,16 @@ function addStaffAccount() {
     alert("Karyawan dengan nama ini sudah terdaftar!");
     return;
   }
-  if (pin && pin.length < 4) {
-    alert("PIN karyawan minimal 4 digit angka!");
+  if (!pinSah(pin)) {
+    alert("⚠️ PIN karyawan harus 4 sampai 6 angka!");
     return;
   }
+  if (!(await pastikanOwner('menambah karyawan'))) return;
 
   const newStaff = {
     name,
-    pin: pin || '1234',
+    pin,
     assignedShift: assignedShift,
-    shiftStatus: 'off', // 'off' atau 'aktif'
-    shiftData: null,
     permissions: {
       pos: true,
       transactions: document.getElementById('perm-transactions')?.checked,
@@ -15648,8 +16287,9 @@ function addStaffAccount() {
       expired: document.getElementById('perm-expired')?.checked,
       bundles: document.getElementById('perm-bundles')?.checked,
       expenses: document.getElementById('perm-expenses')?.checked,
+      editTx: !!document.getElementById('perm-edit-tx')?.checked,
       deleteTx: document.getElementById('perm-delete-tx')?.checked,
-      editPrice: document.getElementById('perm-edit-price')?.checked
+      editPrice: false
     }
   };
 
@@ -15665,7 +16305,7 @@ function addStaffAccount() {
 
   nameInput.value = '';
   pinInput.value = '';
-  if (shiftInput) shiftInput.value = 'Shift Pagi (07:00 - 15:00)';
+  isiPilihanJadwal(shiftInput, '', true);
   const custCont = document.getElementById('new-custom-shift-container');
   if (custCont) custCont.style.display = 'none';
 
@@ -15709,6 +16349,7 @@ function renderCashierSettingsList() {
   staffAccounts.forEach((s, idx) => {
     const tr = document.createElement('tr');
     
+    if (!s.permissions) s.permissions = { pos: true };
     // Ringkasan izin yang aktif
     const perms = [];
     if (s.permissions.pos) perms.push('Kasir');
@@ -15722,13 +16363,13 @@ function renderCashierSettingsList() {
     if (s.permissions.expired) perms.push('Expired');
     if (s.permissions.bundles) perms.push('Bundling');
     if (s.permissions.expenses) perms.push('Kas Kecil');
+    if (s.permissions.editTx) perms.push('✏️ Edit Transaksi');
     if (s.permissions.deleteTx) perms.push('🗑️ Hapus Transaksi');
-    if (s.permissions.editPrice) perms.push('✏️ Ubah Harga');
 
     const permBadges = perms.map(p => `<span style="display:inline-block; background:rgba(234,88,12,0.1); color:#ea580c; padding:1px 6px; border-radius:4px; font-size:0.75rem; margin:1px;">${p}</span>`).join(' ');
 
-    const assignedShift = s.assignedShift || 'Shift Pagi (07:00 - 15:00)';
-    const isShiftActive = s.shiftStatus === 'aktif';
+    const assignedShift = escapeHtml(samakanJadwal(s.assignedShift));
+    const isShiftActive = !!getStaffActiveShift(s.name) || shifts.some(x => x && x.status === 'aktif' && x.nama_kasir === s.name);
     const shiftBadge = isShiftActive 
       ? `<span style="display:inline-flex; align-items:center; gap:4px; background:#dcfce7; color:#15803d; border:1px solid #86efac; padding:2px 8px; border-radius:20px; font-size:0.75rem; font-weight:700;"><span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#16a34a;"></span> Aktif</span>`
       : `<span style="display:inline-flex; align-items:center; gap:4px; background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; padding:2px 8px; border-radius:20px; font-size:0.75rem; font-weight:600;"><span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#94a3b8;"></span> Tutup</span>`;
@@ -15767,6 +16408,7 @@ function renderCashierSettingsList() {
 function openEditStaffModal(index) {
   const staff = staffAccounts[index];
   if (!staff) return;
+  if (!staff.permissions) staff.permissions = { pos: true };
 
   document.getElementById('edit-staff-original-name').value = staff.name;
   document.getElementById('edit-staff-name-input').value = staff.name;
@@ -15775,17 +16417,11 @@ function openEditStaffModal(index) {
 
   const shiftSelect = document.getElementById('edit-staff-shift-select');
   const custCont = document.getElementById('edit-custom-shift-container');
-  const currentShift = staff.assignedShift || 'Shift Pagi (07:00 - 15:00)';
+  const currentShift = samakanJadwal(staff.assignedShift);
 
   if (shiftSelect) {
-    const knownValues = [
-      'Shift Pagi (07:00 - 15:00)',
-      'Shift Siang (15:00 - 21:00)',
-      'Shift Malam (21:00 - 07:00)',
-      'Shift Fleksibel / Full Day'
-    ];
-    if (knownValues.includes(currentShift)) {
-      shiftSelect.value = currentShift;
+    isiPilihanJadwal(shiftSelect, currentShift, true);
+    if (shiftSelect.value !== 'custom') {
       if (custCont) custCont.style.display = 'none';
     } else {
       // Shift kustom dengan jam tertentu
@@ -15820,8 +16456,8 @@ function openEditStaffModal(index) {
   if (expCb) expCb.checked = !!staff.permissions.expenses;
   const delCb = document.getElementById('edit-perm-delete-tx');
   if (delCb) delCb.checked = !!staff.permissions.deleteTx;
-  const priceCb = document.getElementById('edit-perm-edit-price');
-  if (priceCb) priceCb.checked = !!staff.permissions.editPrice;
+  const editCb = document.getElementById('edit-perm-edit-tx');
+  if (editCb) editCb.checked = !!staff.permissions.editTx;
 
   document.getElementById('edit-staff-modal').style.display = 'flex';
 }
@@ -15838,7 +16474,7 @@ async function saveStaffPermissions() {
   const newPin = document.getElementById('edit-staff-pin-input').value.trim();
   const shiftSelect = document.getElementById('edit-staff-shift-select');
   
-  let newShift = shiftSelect ? shiftSelect.value : 'Shift Pagi (07:00 - 15:00)';
+  let newShift = (shiftSelect && shiftSelect.value) || daftarJadwalShift()[0];
   if (newShift === 'custom') {
     const start = document.getElementById('edit-shift-start-time')?.value || '08:00';
     const end = document.getElementById('edit-shift-end-time')?.value || '16:00';
@@ -15854,15 +16490,25 @@ async function saveStaffPermissions() {
   const staff = staffAccounts.find(s => s.name === origName);
   if (!staff) return;
 
+  // Periksa semuanya dulu, baru ubah
+  if (newPin && !pinSah(newPin)) {
+    alert("⚠️ PIN baru harus 4 sampai 6 angka!");
+    return;
+  }
+  const kecil = newName.toLowerCase();
+  if (kecil === 'owner' || kecil === 'owner toko' || staffAccounts.some(s => s !== staff && s.name.toLowerCase() === kecil)) {
+    alert("⚠️ Nama ini sudah dipakai. Gunakan nama lain.");
+    return;
+  }
+  if (!(await pastikanOwner('mengubah data karyawan'))) return;
+
   staff.name = newName;
   staff.assignedShift = newShift;
-
-  if (newPin) {
-    if (newPin.length < 4) {
-      alert("PIN baru minimal 4 digit angka!");
-      return;
-    }
-    staff.pin = newPin;
+  if (newPin) staff.pin = newPin;
+  if (activeShift && activeShift.nama_kasir === origName && newName !== origName) {
+    activeShift.nama_kasir = newName;
+    localStorage.setItem('kasir_active_shift', JSON.stringify(activeShift));
+    simpanShift(activeShift);
   }
 
   staff.permissions = {
@@ -15877,8 +16523,9 @@ async function saveStaffPermissions() {
     expired: document.getElementById('edit-perm-expired') ? document.getElementById('edit-perm-expired').checked : false,
     bundles: document.getElementById('edit-perm-bundles') ? document.getElementById('edit-perm-bundles').checked : false,
     expenses: document.getElementById('edit-perm-expenses') ? document.getElementById('edit-perm-expenses').checked : false,
+    editTx: !!document.getElementById('edit-perm-edit-tx')?.checked,
     deleteTx: document.getElementById('edit-perm-delete-tx') ? document.getElementById('edit-perm-delete-tx').checked : false,
-    editPrice: document.getElementById('edit-perm-edit-price') ? document.getElementById('edit-perm-edit-price').checked : false
+    editPrice: false
   };
 
   localStorage.setItem('kasir_staff_accounts', JSON.stringify(staffAccounts));
@@ -15906,6 +16553,11 @@ async function saveStaffPermissions() {
 async function deleteStaffAccount(index) {
   const staff = staffAccounts[index];
   if (!staff) return;
+  if (getStaffActiveShift(staff.name)) {
+    alert(`⚠️ "${staff.name}" masih punya shift yang berjalan. Tutup shift-nya dulu sebelum dihapus.`);
+    return;
+  }
+  if (!(await pastikanOwner('menghapus karyawan'))) return;
 
   if (await showAppConfirm(`Yakin ingin menghapus karyawan "${staff.name}"?`, { title: "Hapus Karyawan" })) {
     staffAccounts.splice(index, 1);
@@ -15916,10 +16568,11 @@ async function deleteStaffAccount(index) {
     localStorage.setItem('kasir_cashiers', JSON.stringify(cashiers));
 
     if (activeCashier === staff.name) {
-      activeCashier = 'Owner Toko';
-      currentUserRole = 'owner';
-      localStorage.setItem('kasir_active_cashier', activeCashier);
-      localStorage.setItem('kasir_current_user_role', currentUserRole);
+      if (isStaffLoginEnabled && currentUserRole === 'staff') keluarAkun();
+      else {
+        activeCashier = 'Owner Toko';
+        localStorage.setItem('kasir_active_cashier', activeCashier);
+      }
     }
 
     renderCashierSettingsList();
@@ -15936,15 +16589,36 @@ function initCashiers() {
 
   // Jika wajib login diaktifkan oleh Owner, langsung suguhkan modal login saat buka aplikasi
   if (isStaffLoginEnabled) {
+    currentUserRole = ''; // menu terkunci sampai PIN dimasukkan
+    updateCashierAuthUI();
     setTimeout(() => {
-      openCashierLoginModal(true); // mode wajib
+      if (isStaffLoginEnabled && !currentUserRole) openCashierLoginModal(true); // mode wajib
     }, 400);
   }
 }
 
 // --- PINTASAN KEYBOARD GLOBAL ---
 
+function dialogTampil(id) {
+  const m = document.getElementById(id);
+  return !!m && isElementShownOnScreen(m);
+}
+
 function handleGlobalKeydowns(e) {
+  // Layar PIN: angka, Backspace dan Enter bisa diketik; pintasan kasir di belakangnya dimatikan
+  if (dialogTampil('cashier-login-modal')) {
+    if (['app-alert-modal', 'app-confirm-modal', 'app-prompt-modal', 'forgot-pin-modal'].some(dialogTampil)) return;
+    const el = document.activeElement;
+    const diKolomLain = el && el.id === 'login-modal-awal-input';
+    if (e.key === 'Enter') { e.preventDefault(); submitCashierLogin(); }
+    else if (!diKolomLain && /^\d$/.test(e.key)) { e.preventDefault(); inputLoginPin(e.key); }
+    else if (!diKolomLain && e.key === 'Backspace') { e.preventDefault(); backspaceLoginPin(); }
+    return;
+  }
+  if (dialogTampil('shift-modal')) {
+    if (e.key === 'Escape' && !['app-alert-modal', 'app-confirm-modal', 'app-prompt-modal'].some(dialogTampil)) { e.preventDefault(); closeShiftModal(); }
+    return;
+  }
   const paymentModal = document.getElementById('payment-modal');
   const receiptModal = document.getElementById('receipt-modal');
   
@@ -16124,7 +16798,14 @@ function renderTransactionsTable() {
   
   // Urutkan transaksi dari yang terbaru ke terlama
   // (waktu di-parse sekali per transaksi, bukan di setiap perbandingan)
-  const sortedTxs = transactions
+  // Tanpa kata kunci/tanggal, yang ditampilkan hanya hari ini: ambil langsung yang hari ini saja,
+  // jangan mengolah belasan ribu transaksi lama setiap kali halaman dibuka.
+  const todayOnly = !searchVal && !document.getElementById('tx-filter-start-date')?.value && !document.getElementById('tx-filter-end-date')?.value;
+  const day0 = new Date(); day0.setHours(0, 0, 0, 0);
+  const day1 = new Date(day0); day1.setDate(day1.getDate() + 1);
+  const isoA = day0.toISOString(), isoB = day1.toISOString(), todayKey = getLocalISODate(new Date()).slice(0, 10);
+  const isToday = w => (typeof w === 'string' && w.length === 24 && w[23] === 'Z') ? (w >= isoA && w < isoB) : parseTxDateStr(w) === todayKey;
+  const sortedTxs = (todayOnly ? transactions.filter(tx => tx && isToday(tx.waktu)) : transactions)
     .map(tx => [txTimeMs(tx.waktu), tx])
     .sort((a, b) => b[0] - a[0])
     .map(pair => pair[1]);
@@ -16282,7 +16963,7 @@ function renderTransactionsTable() {
       <td>
         <div style="display: flex; gap: 0.35rem;">
           ${settleBtnHtml}
-          <button class="action-icon-btn btn-edit" onclick="openEditTransactionModal('${escapeJsAttr(tx.id)}')" title="Edit Transaksi">
+          <button class="action-icon-btn btn-edit" onclick="editTransactionInPos('${escapeJsAttr(tx.id)}')" title="Edit di Halaman Kasir">
             <svg viewBox="0 0 24 24" class="icon-sm"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </button>
           <button class="action-icon-btn btn-edit" onclick="reprintReceipt('${escapeJsAttr(tx.id)}')" title="Cetak Ulang / Reprint Nota" style="color: var(--color-primary); background-color: rgba(202,138,4,0.1);">
@@ -16455,6 +17136,11 @@ async function filterTransactionsTable() {
 
     // Filter lokal - data selalu up-to-date dari Realtime Database listener
     renderTransactionsTable();
+    // Mencari riwayat lama padahal baru beberapa hari yang termuat: muat dulu, lalu gambar ulang
+    const oldest = startDate || endDate;
+    if (!isFullTxHistoryReady() && (keyword || (oldest && (!startDate || oldest < txRecentCutoffDateStr)))) {
+      ensureFullTxHistory(true).then(() => { if (activeTab === 'transactions') renderTransactionsTable(); });
+    }
   }, 600);
 }
 
@@ -16566,7 +17252,7 @@ async function deleteTransaction(txId) {
 
   // Rollback Poin & Kuota Voucher Pelanggan
   if (tx.id_pelanggan || tx.nama_pelanggan) {
-    const cust = customers.find(c => c.id === tx.id_pelanggan || c.nama === tx.nama_pelanggan);
+    const cust = anggotaTransaksi(tx);
     if (cust) {
       if (tx.poin_didapat && Number(tx.poin_didapat) > 0) {
         cust.poin = Math.max(0, (cust.poin || 0) - Number(tx.poin_didapat));
@@ -16575,7 +17261,7 @@ async function deleteTransaction(txId) {
         cust.poin = (cust.poin || 0) + Number(tx.poin_ditukar);
       }
       if (tx.voucher_ditukar && Number(tx.voucher_ditukar) > 0) {
-        const txMonth = (tx.waktu || '').slice(0, 7) || (new Date().toISOString().slice(0, 7));
+        const txMonth = parseTxDateStr(tx.waktu || new Date()).slice(0, 7);
         if (cust.voucherUsage && cust.voucherUsage[txMonth]) {
           cust.voucherUsage[txMonth].used = Math.max(0, (cust.voucherUsage[txMonth].used || 0) - Number(tx.voucher_ditukar));
         }
@@ -16703,6 +17389,10 @@ async function deleteTransaction(txId) {
 
 // Hapus banyak transaksi sekaligus (Bulk Delete)
 async function deleteSelectedTransactions() {
+  if (!canPerformAction('deleteTx')) {
+    alert("⛔ Akses Ditolak: Anda tidak memiliki izin untuk menghapus transaksi! Silakan hubungi Pemilik Toko (Owner).");
+    return;
+  }
   const idsToDelete = Array.from(selectedTransactionIds);
   if (idsToDelete.length === 0) {
     alert("Silakan pilih transaksi yang ingin dihapus terlebih dahulu.");
@@ -16750,7 +17440,7 @@ async function deleteSelectedTransactions() {
 
       // Rollback Poin, Voucher & Saldo Tabungan Pelanggan
       if (tx.id_pelanggan || tx.nama_pelanggan) {
-        const cust = customers.find(c => c.id === tx.id_pelanggan || c.nama === tx.nama_pelanggan);
+        const cust = anggotaTransaksi(tx);
         if (cust) {
           if (tx.poin_didapat && Number(tx.poin_didapat) > 0) {
             cust.poin = Math.max(0, (cust.poin || 0) - Number(tx.poin_didapat));
@@ -16759,7 +17449,7 @@ async function deleteSelectedTransactions() {
             cust.poin = (cust.poin || 0) + Number(tx.poin_ditukar);
           }
           if (tx.voucher_ditukar && Number(tx.voucher_ditukar) > 0) {
-            const txMonth = (tx.waktu || '').slice(0, 7) || (new Date().toISOString().slice(0, 7));
+            const txMonth = parseTxDateStr(tx.waktu || new Date()).slice(0, 7);
             if (cust.voucherUsage && cust.voucherUsage[txMonth]) {
               cust.voucherUsage[txMonth].used = Math.max(0, (cust.voucherUsage[txMonth].used || 0) - Number(tx.voucher_ditukar));
             }
@@ -16890,15 +17580,15 @@ function openEditTransactionModal(txId) {
     return;
   }
   
+  if (!editKasir || editKasir.id !== txId) { editTransactionInPos(txId); return; }
+
   currentEditingTxId = txId;
   document.getElementById('edit-tx-id-title').textContent = txId;
   
   // Clone data transaksi dan pastikan cartId ada
-  editTxItems = JSON.parse(JSON.stringify(tx.items || [])).map(item => {
-    if (!item.cartId) item.cartId = item.id + (item.isPromo ? '_promo' : '_reguler');
-    return item;
-  });
-  editTxOriginalItems = JSON.parse(JSON.stringify(editTxItems));
+  calculateTotal();
+  editTxItems = JSON.parse(JSON.stringify(cart)).map(item => { delete item.hargaAwal; return item; });
+  editTxOriginalItems = JSON.parse(JSON.stringify(tx.items || []));
   
   // Set metode pembayaran
   const metode = tx.metode_pembayaran || 'Tunai';
@@ -17216,9 +17906,7 @@ function renderEditTxItems() {
   }
   
   editTxItems.forEach(item => {
-    applyPricingToEditTxItem(item);
     const subtotal = item.subtotal !== undefined ? item.subtotal : (item.harga * item.qty);
-    total += subtotal;
     
     let badgesHtml = '';
     if (item.badges && item.badges.length > 0) {
@@ -17244,6 +17932,7 @@ function renderEditTxItems() {
           <button type="button" class="edit-tx-stepper-btn" onclick="stepEditTxQty('${item.cartId}', 1)">+</button>
         </div>
         
+        <span class="edit-tx-qty-ro">${item.qty}x</span>
         <span class="edit-tx-item-subtotal-val">Rp ${formatRupiah(subtotal)}</span>
         
         <button type="button" class="edit-tx-remove-btn" onclick="removeEditTxItem('${item.cartId}')" title="Hapus Barang">
@@ -17257,6 +17946,7 @@ function renderEditTxItems() {
     container.appendChild(div);
   });
   
+  total = globalTotal;
   document.getElementById('edit-tx-total-amount').textContent = `Rp ${formatRupiah(total)}`;
   calculateChangeEditTx();
 }
@@ -17599,10 +18289,7 @@ function calculateChangeEditTx() {
   const changeVal = document.getElementById('edit-tx-change-amount');
   const btnSave = document.getElementById('btn-save-edited-tx');
   
-  let total = 0;
-  editTxItems.forEach(item => {
-    total += item.harga * item.qty;
-  });
+  const total = globalTotal; // sama persis dengan total di halaman kasir (termasuk diskon & harga grosir)
 
   // Hitung potongan voucher jika diaktifkan
   let voucherDiscount = 0;
@@ -17685,19 +18372,17 @@ function saveEditedTransaction() {
   const isBon = (metode === 'Bon');
   const isTabungan = (metode === 'Tabungan');
   
-  let total = 0;
-  editTxItems.forEach(item => {
-    total += item.harga * item.qty;
-  });
+  const total = globalTotal; // sama persis dengan total di halaman kasir (termasuk diskon & harga grosir)
   
   let cash = total; // untuk non-cash, bayar = total (tidak ada kembalian)
   let kembalian = 0;
   
   const tx = transactions.find(t => t.id === currentEditingTxId);
   if (!tx) {
-    alert("Transaksi tidak ditemukan!");
+    alert("Transaksi ini sudah dihapus dari perangkat lain, jadi perubahannya tidak bisa disimpan. Tekan Batal Edit di halaman kasir.");
     return;
   }
+  editTxOriginalItems = JSON.parse(JSON.stringify(tx.items || [])); // patokan stok = isi transaksi saat ini
   
   let customerName = (document.getElementById('edit-tx-customer-name-input')?.value || document.getElementById('edit-tx-customer-name')?.value || tx.nama_pelanggan || '').trim();
   const dueDate = document.getElementById('edit-tx-debt-due-date')?.value || tx.jatuh_tempo || null;
@@ -17901,6 +18586,7 @@ function saveEditedTransaction() {
     }
   }
 
+  const kasLama = kasTunaiTransaksi(tx);
   tx.items = [...editTxItems];
   tx.total = total;
   tx.bayar = cash;
@@ -17967,6 +18653,7 @@ function saveEditedTransaction() {
         bayar: Math.min(cash, total),
         metode: 'Tunai',
         kasir: activeCashier || 'Admin',
+        id_shift: idShiftKini(),
         catatan: 'Uang Muka / DP awal (Koreksi)'
       });
     }
@@ -17982,6 +18669,7 @@ function saveEditedTransaction() {
   }
   tx.waktu_koreksi = new Date().toISOString();
   if (activeCashier) tx.kasir_koreksi = activeCashier;
+  catatKoreksiKas(tx, kasLama);
   
   saveProductsLocally();
   saveTransactionsLocally();
@@ -17995,12 +18683,20 @@ function saveEditedTransaction() {
   }
   
   closeEditTransactionModal();
+  endEditKasir();
   renderTransactionsTable();
   renderProductsTable();
   if (typeof renderCustomerDebtBook === 'function') renderCustomerDebtBook();
   updateAnalytics();
   
-  syncSingleTransactionToCloud(tx);
+  if (!firebaseDb && Hemat.canQueue()) { // cloud tidak aktif (mis. lisensi habis): simpan di kotak keluar, dikirim nanti
+    const later = { [getStorePath('transactions/' + tx.id)]: JSON.parse(JSON.stringify(tx)) };
+    allProductIds.forEach(id => {
+      const p = products.find(prod => String(prod.id) === String(id));
+      if (p) { later[getStorePath('products/' + p.id + '/stok')] = p.stok; later[getStorePath('products/' + p.id + '/kuota_diskon')] = p.kuota_diskon || 0; }
+    });
+    Hemat.queue(later).catch(() => {});
+  } else syncSingleTransactionToCloud(tx);
   
   if (firebaseDb && allProductIds && allProductIds.size > 0) {
     allProductIds.forEach(id => {
@@ -18118,7 +18814,7 @@ function exportTransactionsToCSV() {
   const encodedUri = encodeURI(csvContent);
   const link = document.createElement("a");
   link.setAttribute("href", encodedUri);
-  link.setAttribute("download", `Laporan_Penjualan_Toko Sahil POS_${new Date().toISOString().slice(0,10)}.csv`);
+  link.setAttribute("download", `Laporan_Penjualan_Toko Sahil POS_${getLocalISODate(new Date()).slice(0, 10)}.csv`);
   document.body.appendChild(link);
   
   link.click();
@@ -18513,6 +19209,7 @@ function printDailyReport() {
         totalNilaiNominalBeli += subtotalBeliStok;
 
         const tr = document.createElement('tr');
+        tr.className = 'baris-stok' + (soldQty > 0 ? ' terjual' : '') + (prod.stok <= 2 ? ' menipis' : '');
         tr.style.borderBottom = '1px dotted #eee';
         tr.innerHTML = `
           <td style="padding: 0.25rem 0;">${escapeHtml(prod.nama)}</td>
@@ -18661,7 +19358,8 @@ function printDailyReport() {
           }
         }
       </style>
-      <style id="print-page-style">@page { size: auto portrait; margin: 8mm; }</style>
+      <style id="print-page-style">@page { size: portrait; margin: 8mm; }</style>
+      <style>body[data-stok="terjual"] .baris-stok:not(.terjual), body[data-stok="menipis"] .baris-stok:not(.menipis) { display: none; }</style>
     </head>
     <body>
       <div class="preview-toolbar">
@@ -18671,9 +19369,15 @@ function printDailyReport() {
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
           <label style="font-size: 13px; font-weight: 700; color: #334155;">Orientasi Kertas:</label>
-          <select id="preview-orientation-select" onchange="document.getElementById('print-page-style').textContent = '@page { size: auto ' + this.value + '; margin: 8mm; }'" style="padding: 6px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 600; outline: none;">
+          <select id="preview-orientation-select" onchange="document.getElementById('print-page-style').textContent = '@page { size: ' + this.value + '; margin: 8mm; }'" style="padding: 6px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 600; outline: none;">
             <option value="portrait" selected>📄 Vertikal (Portrait)</option>
             <option value="landscape">📑 Horizontal (Landscape)</option>
+          </select>
+          <label style="font-size: 13px; font-weight: 700; color: #334155;">Daftar Stok:</label>
+          <select onchange="document.body.dataset.stok = this.value" title="Total nilai stok tetap menghitung semua barang" style="padding: 6px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 600;">
+            <option value="semua" selected>Semua barang</option>
+            <option value="terjual">Hanya yang terjual</option>
+            <option value="menipis">Hanya habis / menipis</option>
           </select>
           <button class="btn btn-print" onclick="window.print()">🖨️ Cetak / Simpan PDF</button>
           <button type="button" class="btn" onclick="saveReportPaperAsJPG()" style="background: #0284c7; color: #ffffff; padding: 8px 16px; border: none; border-radius: 6px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-size: 13px;">
@@ -18710,9 +19414,7 @@ function printDailyReport() {
         </div>
       </div>
 
-      <style id="print-page-style">
-        @page { size: auto portrait; margin: 8mm; }
-      </style>
+
 
       <div class="report-paper">
         ${printAreaEl.innerHTML}
@@ -18890,6 +19592,12 @@ function executePrintRackReport() {
   // Tutup modal pilihan cetak
   closePrintRackModal();
   
+  // Tepi 10mm di SETIAP halaman (printer A4/F4 tidak bisa mencetak sampai pinggir) dan arah kertas sesuai pilihan
+  let hal = document.getElementById('halaman-cetak');
+  if (!hal) { hal = document.createElement('style'); hal.id = 'halaman-cetak'; }
+  hal.textContent = `@media print { @page { size: ${rackOrientation === 'landscape' ? 'landscape' : 'portrait'}; margin: 10mm; } }`;
+  document.head.appendChild(hal);
+
   // Mulai cetak dengan class printing-rack-report
   document.body.classList.add('printing-rack-report');
   window.print();
@@ -18897,6 +19605,7 @@ function executePrintRackReport() {
 
 // --- MODUL CETAK LABEL HARGA & BARCODE (FITUR BARU) ---
 function openPrintLabelModal(productId, defaultType = 'shelf') {
+  siapkanPilihanKertasLabel();
   const p = products.find(prod => prod.id === productId);
   if (!p) {
     alert("Produk tidak ditemukan!");
@@ -18949,7 +19658,207 @@ function updateLabelPreview() {
   previewContainer.innerHTML = labelHTML;
 }
 
+// ─── PILIHAN KERTAS CETAK LABEL ───
+// lebar = area yang bisa dicetak printer thermal (kertas 58mm mencetak 48mm, kertas 80mm mencetak 72mm)
+const KERTAS_LABEL = {
+  A4: { nama: 'A4 (210 × 297 mm)', page: 'size: 210mm 297mm; margin: 5mm 4mm;', layar: '210mm' },
+  F4: { nama: 'F4 / Folio (215 × 330 mm)', page: 'size: 215mm 330mm; margin: 5mm 4mm;', layar: '215mm' },
+  thermal58: { nama: 'Thermal 58mm', page: 'margin: 0;', layar: '58mm', lebar: 48 },
+  thermal80: { nama: 'Thermal 80mm', page: 'margin: 0;', layar: '80mm', lebar: 72 },
+  lembar: { nama: 'Stiker Lembaran' },
+  label: { nama: 'Printer Stiker Label', page: 'size: auto portrait; margin: 0;', layar: 'auto' }
+};
+function kertasLabel() {
+  const k = localStorage.getItem('kasir_label_paper');
+  return KERTAS_LABEL[k] ? k : 'A4';
+}
+function pilihKertasLabel(k) {
+  if (KERTAS_LABEL[k]) localStorage.setItem('kasir_label_paper', k);
+  siapkanPilihanKertasLabel();
+  if (document.getElementById('print-label-modal')?.classList.contains('active')) updateLabelPreview();
+  if (document.getElementById('bulk-print-label-modal')?.classList.contains('active')) updateBulkLabelPreview();
+}
+function siapkanPilihanKertasLabel() {
+  ['print-label-paper', 'bulk-print-label-paper'].forEach(id => { const el = document.getElementById(id); if (el) el.value = kertasLabel(); });
+  const u = ukuranStiker();
+  document.querySelectorAll('.stiker-lembar-panel').forEach(el => { el.style.display = kertasLabel() === 'lembar' ? 'flex' : 'none'; });
+  document.querySelectorAll('.stiker-lembar-info').forEach(el => {
+    el.textContent = u ? `${u.kolom} × ${u.baris} = ${u.kolom * u.baris} stiker per lembar, ukuran ${u.lebar} × ${u.tinggi} mm` : 'Ukuran stiker belum diatur.';
+  });
+}
+
+// ─── STIKER LEMBARAN (kertas stiker yang sudah berkotak-kotak) ───
+const KOLOM_STIKER = ['kertasL', 'kertasT', 'kolom', 'baris', 'lebar', 'tinggi', 'kiri', 'atas', 'celahX', 'celahY', 'geserX', 'geserY'];
+function ukuranStiker() {
+  const u = safeJsonParse('kasir_stiker_lembar', null);
+  return u && u.kolom > 0 && u.baris > 0 && u.lebar > 0 && u.tinggi > 0 && u.kertasL > 0 && u.kertasT > 0 ? u : null;
+}
+function bacaFormStiker() {
+  const u = {};
+  KOLOM_STIKER.forEach(k => { u[k] = parseFloat(String(document.getElementById('stiker-' + k).value).replace(',', '.')) || 0; });
+  u.kolom = Math.round(u.kolom); u.baris = Math.round(u.baris);
+  return u;
+}
+function masalahStiker(u) {
+  if (['kertasL', 'kertasT', 'kolom', 'baris', 'lebar', 'tinggi'].some(k => !(u[k] > 0))) return 'Isi dulu ukuran kertas, jumlah kotak, serta lebar dan tinggi stiker.';
+  if (u.kolom * u.baris > 1000) return 'Jumlah kotak terlalu banyak, periksa lagi.';
+  const w = u.kiri + u.kolom * u.lebar + (u.kolom - 1) * u.celahX, h = u.atas + u.baris * u.tinggi + (u.baris - 1) * u.celahY;
+  if (w > u.kertasL + 0.5) return `Lebar semua kotak ${w.toFixed(1)} mm, melebihi lebar kertas ${u.kertasL} mm. Ukur lagi.`;
+  if (h > u.kertasT + 0.5) return `Tinggi semua kotak ${h.toFixed(1)} mm, melebihi tinggi kertas ${u.kertasT} mm. Ukur lagi.`;
+  return '';
+}
+function periksaFormStiker() {
+  const u = bacaFormStiker(), m = masalahStiker(u), el = document.getElementById('stiker-periksa');
+  el.textContent = m ? '⚠️ ' + m : `✅ ${u.kolom * u.baris} stiker per lembar. Sisa tepi kanan ${(u.kertasL - u.kiri - u.kolom * u.lebar - (u.kolom - 1) * u.celahX).toFixed(1)} mm, bawah ${(u.kertasT - u.atas - u.baris * u.tinggi - (u.baris - 1) * u.celahY).toFixed(1)} mm (cocokkan dengan kertasnya).`;
+  el.style.color = m ? '#b45309' : '#047857';
+}
+function bukaAturStiker() {
+  const u = ukuranStiker() || {};
+  KOLOM_STIKER.forEach(k => { document.getElementById('stiker-' + k).value = u[k] || (/^(kiri|atas|celah|geser)/.test(k) && u.kolom ? 0 : ''); });
+  periksaFormStiker();
+  const m = document.getElementById('stiker-lembar-modal'); m.style.display = 'flex'; m.classList.add('active');
+}
+function tutupAturStiker() {
+  const m = document.getElementById('stiker-lembar-modal'); m.classList.remove('active'); m.style.display = 'none';
+}
+function simpanAturStiker() {
+  const u = bacaFormStiker(), m = masalahStiker(u);
+  if (m) { alert(m); return false; }
+  localStorage.setItem('kasir_stiker_lembar', JSON.stringify(u));
+  pilihKertasLabel('lembar');
+  return true;
+}
+// Lembar uji di kertas HVS biasa: tempelkan di belakang kertas stiker, terawang ke cahaya, lalu cocokkan garisnya
+function cetakLembarUjiStiker() {
+  if (!simpanAturStiker()) return;
+  const u = ukuranStiker(), w = window.open('', '_blank', 'width=900,height=800');
+  if (!w) { alert('Popup diblokir oleh browser. Izinkan popup untuk mencetak lembar uji.'); return; }
+  const kotak = Array.from({ length: u.kolom * u.baris }, (_, i) => `<div style="width:${u.lebar}mm;height:${u.tinggi}mm;border:0.2mm solid #000;box-sizing:border-box;display:flex;align-items:center;justify-content:center;font-size:7pt;">${i + 1}</div>`).join('<!--L-->');
+  w.document.open();
+  w.document.write(dokumenLabel({ judul: 'Lembar_Uji_Stiker', labelsHtml: kotak, jumlah: u.kolom * u.baris, tinggi: u.tinggi, gapVal: 0, mtVal: 0, mlVal: 0, mulai: 1, toolbar: `<button class="btn" style="background:#ea580c" onclick="window.print()">🖨️ Cetak Lembar Uji</button><button class="btn" style="background:#64748b" onclick="window.close()">✕ Tutup</button>` }));
+  w.document.close();
+}
+// Susun label tepat di atas kotak stiker. Mengembalikan halaman-halaman HTML.
+function susunStiker(labelsHtml, mulai) {
+  const u = ukuranStiker(), per = u.kolom * u.baris, hal = [];
+  labelsHtml.split('<!--L-->').filter(Boolean).forEach((html, i) => {
+    const n = i + Math.max(1, mulai || 1) - 1, h = Math.floor(n / per), k = n % per;
+    const x = u.kiri + u.geserX + (k % u.kolom) * (u.lebar + u.celahX), y = u.atas + u.geserY + Math.floor(k / u.kolom) * (u.tinggi + u.celahY);
+    (hal[h] = hal[h] || []).push(`<div style="position:absolute;left:${x.toFixed(2)}mm;top:${y.toFixed(2)}mm;">${html}</div>`);
+  });
+  return hal.filter(Boolean).map(isi => `<div class="lembar-stiker" style="width:${u.kertasL}mm;height:${(u.kertasT - 0.3).toFixed(2)}mm;">${isi.join('')}</div>`).join('');
+}
+function mulaiStiker(mode) {
+  const u = ukuranStiker(), n = parseInt(document.getElementById(mode === 'single' ? 'print-label-mulai' : 'bulk-print-label-mulai')?.value) || 1;
+  return u ? Math.min(Math.max(1, n), u.kolom * u.baris) : 1;
+}
+// Isi stiker kecil: menyesuaikan luas kotak. Harga selalu ada; barcode hanya jika garisnya masih bisa discan.
+function buildStikerHTML(p, labelType, options = {}) {
+  const u = ukuranStiker() || { lebar: 38, tinggi: 18 }, W = u.lebar - 1.6, H = u.tinggi - 1.2, produk = labelType === 'product';
+  const atur = produk ? productLabelSettings : labelSettings, pt = 2.835;
+  const harga = `Rp ${formatRupiah(p.harga_jual)}`, namaAsli = p.nama || '';
+  let bar = '';
+  if (atur.showBarcode !== false && (produk || atur.showBarcode)) {
+    const svg = getBarcodeHTML(p.id, { width: 1, height: 20 }), modul = parseFloat((svg.match(/width="(\d+(?:\.\d+)?)/) || [])[1]) || 0;
+    if (modul && W / modul >= 0.19 && H >= 12) {
+      const lebarBar = Math.min(W, modul * 0.33);
+      bar = `<div style="line-height:0;flex-shrink:0;">${svg.replace('<svg', `<svg preserveAspectRatio="none" data-stiker="1"`).replace(/width="[^"]*"/, `width="${lebarBar.toFixed(2)}mm"`).replace(/height="[^"]*"/, `height="${(H * 0.34).toFixed(2)}mm"`)}</div><div style="font:${Math.min(6, H * 0.1 * pt).toFixed(1)}pt/1 monospace;flex-shrink:0;">${escapeHtml(p.id)}</div>`;
+    }
+  }
+  const adaHarga = atur.showPrice !== false, toko = produk && atur.showStoreName !== false && H >= 22;
+  const rak = options.showRack && (p.rak || '').trim() && H >= 22;
+  const muat = (t, k) => W * pt / (Math.max(1, t.length) * k);
+  const sisa = H * (1 - (bar ? 0.46 : 0) - (toko ? 0.1 : 0) - (rak ? 0.1 : 0)) * pt;
+  const fHarga = Math.max(5, Math.min(26, muat(harga, 0.62), sisa * (bar ? 0.48 : 0.5)));
+  const ruangNama = adaHarga ? sisa - fHarga * 1.05 : sisa;
+  const nama = singkatNama(namaAsli, W * pt / (5 * 0.6) * (ruangNama >= 11 ? 1.7 : 1));
+  // Nama satu baris bila huruf masih cukup besar, selain itu dua baris
+  let fNama = Math.min(11, muat(nama, 0.6), ruangNama / 1.1), baris = 1;
+  if (fNama < 6 && ruangNama >= 9) { fNama = Math.max(4.5, Math.min(8, muat(nama, 0.6) * 1.7, ruangNama / 2.2)); baris = 2; }
+  fNama = Math.max(4.5, fNama);
+  return `<div class="label-stiker" style="width:${u.lebar}mm;height:${u.tinggi}mm;box-sizing:border-box;padding:0.6mm 0.8mm;overflow:hidden;background:#fff;color:#000;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:Arial,sans-serif;">
+    ${toko ? `<div style="font-size:${(H * 0.08 * pt).toFixed(1)}pt;line-height:1.1;font-weight:700;flex-shrink:0;white-space:nowrap;">${escapeHtml(receiptSettings.name || '')}</div>` : ''}
+    <div class="stiker-nama" style="font-size:${fNama.toFixed(1)}pt;line-height:1.1;font-weight:700;width:100%;overflow:hidden;flex-shrink:0;${baris === 1 ? 'white-space:nowrap;text-overflow:ellipsis;' : 'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word;'}">${escapeHtml(nama)}</div>
+    ${rak ? `<div style="font-size:${(H * 0.08 * pt).toFixed(1)}pt;line-height:1.1;flex-shrink:0;">Rak: ${escapeHtml(p.rak)}</div>` : ''}
+    ${adaHarga ? `<div class="stiker-harga" style="font-size:${fHarga.toFixed(1)}pt;line-height:1.05;font-weight:900;white-space:nowrap;flex-shrink:0;">${harga}</div>` : ''}
+    ${bar}</div>`;
+}
+
+// Dokumen siap cetak (dipakai tombol Cetak dan Simpan PDF) untuk semua jenis kertas
+function dokumenLabel({ judul, toolbar, labelsHtml, jumlah, tinggi, gapVal, mtVal, mlVal, skrip = '', pdf = false, mulai = 1 }) {
+  if (kertasLabel() === 'lembar') {
+    const u = ukuranStiker();
+    return `<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>${judul}</title><style>
+  @page { size: ${u.kertasL}mm ${u.kertasT}mm; margin: 0; }
+  * { box-sizing: border-box; } body { margin: 0; background: #e2e8f0; font-family: Arial, sans-serif; }
+  .bar { position: sticky; top: 0; z-index: 10; background: #fff; padding: 12px 20px; border-bottom: 1.5px solid #e2e8f0; display: flex; gap: 8px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+  .bar .btn { padding: 8px 18px; font-size: 13px; font-weight: 700; border-radius: 8px; cursor: pointer; border: none; color: #fff; margin-left: 6px; }
+  .lembar-stiker { position: relative; background: #fff; margin: 12px auto; overflow: hidden; break-after: page; } .lembar-stiker:last-child { break-after: auto; }
+  @media screen { .label-stiker { outline: 1px dashed #cbd5e1; } }
+  @media print { .bar { display: none !important; } body { background: #fff; } .lembar-stiker { margin: 0; } }
+</style>${skrip ? '<script src="lib/html2canvas.min.js"><\/script>' : ''}</head><body><div class="bar"><div><strong style="font-size:15px;color:#1e293b;">${judul.replace(/_/g, ' ')}</strong><div style="font-size:12px;color:#475569;margin-top:2px;">${jumlah} label · Kertas stiker <b>${u.kertasL} × ${u.kertasT} mm</b> · Di dialog printer: skala <b>100%</b>, margin <b>Tidak ada</b></div></div><div>${toolbar}</div></div>
+<div id="labels-canvas">${susunStiker(labelsHtml, mulai)}</div>${skrip}</body></html>`;
+  }
+  const kunci = kertasLabel(), K = KERTAS_LABEL[kunci], roll = !!K.lebar;
+  const gap = Math.max(0, gapVal), rapat = Math.min(0, gapVal);
+  const page = pdf && roll ? `size: ${K.layar} ${Math.ceil(jumlah * (tinggi + gap) + Math.max(0, mtVal) + 4)}mm; margin: 0;` : K.page;
+  return `<!DOCTYPE html>
+<html lang="id"><head><meta charset="UTF-8"><title>${judul}</title>
+<style>
+  @page { ${page} }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; background: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+  .bar { position: sticky; top: 0; z-index: 10; background: #fff; padding: 12px 20px; border-bottom: 1.5px solid #e2e8f0; display: flex; gap: 8px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+  .bar .btn { padding: 8px 18px; font-size: 13px; font-weight: 700; border-radius: 8px; cursor: pointer; border: none; color: #fff; margin-left: 6px; }
+  .labels-preview-canvas { width: ${K.layar}; ${kunci === 'label' ? '' : 'margin: 12px auto; box-shadow: 0 2px 12px rgba(0,0,0,.2);'} padding: ${roll || kunci === 'label' ? '0' : '5mm 4mm'}; background: #fff; }
+  .susun { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: flex-start; justify-content: ${roll ? 'center' : 'flex-start'}; gap: ${gap}mm;
+    margin-top: ${Math.min(0, mtVal)}mm; margin-left: ${Math.min(0, mlVal)}mm; padding-top: ${Math.max(0, mtVal)}mm; padding-left: ${Math.max(0, mlVal)}mm; }
+  .label-item-print { border: 1px dashed #94a3b8; page-break-inside: avoid; break-inside: avoid; text-align: center; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; line-height: 1.15; padding: 1px 4px; margin: ${rapat}mm; }
+  .label-item-print > * { flex-shrink: 0; }
+  .label-item-print.shelf-label { border: 2px solid #000; justify-content: space-between; padding: 3px 5px; }
+  .label-store { font-size: 7.5pt; font-weight: 800; text-transform: uppercase; color: #222; width: 100%; white-space: nowrap; overflow: hidden; }
+  .shelf-label .label-store { border-bottom: 1.5px solid #000; padding-bottom: 1px; }
+  .label-name { font-weight: 800; font-size: 9pt; color: #000; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
+  .label-price { font-weight: 900; font-size: 12pt; color: #000; white-space: nowrap; line-height: 1.05; }
+  .label-rack { color: #000 !important; }
+  .label-barcode-svg { max-width: 100%; line-height: 0; } .label-barcode-svg svg { max-width: 100%; }
+  .label-barcode-text { font-family: monospace; font-size: 7pt; color: #000; }
+  @media print { .bar { display: none !important; } body { background: #fff; } .labels-preview-canvas { width: auto; margin: 0; padding: 0; box-shadow: none; } }
+</style>${skrip ? '<script src="lib/html2canvas.min.js"><\/script>' : ''}</head>
+<body><div class="bar"><div><strong style="font-size:15px;color:#1e293b;">${judul.replace(/_/g, ' ')}</strong><div style="font-size:12px;color:#475569;margin-top:2px;">${jumlah} label · Kertas: <b>${K.nama}</b> · Pilih kertas yang sama di dialog printer, skala 100%</div></div><div>${toolbar}</div></div>
+<div class="labels-preview-canvas"><div class="susun" id="labels-canvas">${labelsHtml}</div></div>${skrip}</body></html>`;
+}
+
+// Singkat nama panjang di bagian TENGAH, supaya ukuran/varian di belakang tetap terbaca:
+// "Rokok Gudang Garam Filter International 12" -> "Rokok Gudang Garam... 12"
+function singkatNama(nama, maks) {
+  const teks = String(nama || '').replace(/\s+/g, ' ').trim();
+  maks = Math.max(6, Math.floor(maks) || 25);
+  if (teks.length <= maks) return teks;
+  const kata = teks.split(' ');
+  // Ekor = ukuran terakhir ("12 Batang", "5kg", "1 L"); bila ukurannya sudah terbaca di depan atau tidak ada: kata terakhir (varian/rasa)
+  const batas = Math.floor(maks * 0.5);
+  const akhir = kata.length - 1;
+  let i = 0;
+  for (let k = akhir; k > 0; k--) if (/\d/.test(kata[k])) { i = k; break; }
+  if (i && kata.slice(0, i + 1).join(' ').length <= maks * 0.6) i = 0;
+  const calon = i ? [kata.slice(i).join(' '), kata.slice(i, i + 2).join(' '), kata[i]] : [];
+  if (akhir > 0) calon.push(kata[akhir]);
+  const ekor = calon.find(x => x.length <= batas) || '';
+  const ruang = maks - 3 - (ekor ? ekor.length + 1 : 0);
+  let kepala = teks.slice(0, ruang);
+  if (teks[ruang] !== ' ') { const sp = kepala.lastIndexOf(' '); if (sp >= ruang * 0.6) kepala = kepala.slice(0, sp); } // jangan memotong di tengah kata
+  return kepala.replace(/[\s.,\-\/(&+]+$/, '') + '...' + (ekor ? ' ' + ekor : '');
+}
+
 function buildLabelHTML(p, labelType, options = {}) {
+  if (kertasLabel() === 'lembar') return buildStikerHTML(p, labelType, options);
+  const K = KERTAS_LABEL[kertasLabel()];
+  const atur = labelType === 'product' ? productLabelSettings : labelSettings;
+  const lebarLabel = K.lebar || Number(atur.width) || (labelType === 'product' ? 50 : 65); // kertas roll: selebar area cetak
+  const tinggiLabel = Number(atur.height) || 30;
+  // Ukuran huruf terbesar (pt) agar teks muat dalam lebar label
+  const muat = (teks, maks, min = 6) => Math.max(min, Math.min(maks, Math.floor((lebarLabel - 4) * 2.835 / (Math.max(1, String(teks).length) * 0.6) * 2) / 2));
   const storeName = receiptSettings.name || 'Toko Sahil POS';
   const priceFormatted = `Rp ${formatRupiah(p.harga_jual)}`;
   
@@ -18965,10 +19874,7 @@ function buildLabelHTML(p, labelType, options = {}) {
   
   if (labelType === 'product') {
     // Product Label - use productLabelSettings
-    let productName = p.nama || '';
-    if (productName.length > productLabelSettings.chars) {
-      productName = productName.substring(0, productLabelSettings.chars) + '...';
-    }
+    const productName = singkatNama(p.nama, Math.min(productLabelSettings.chars || 25, (lebarLabel - 4) * 2.835 / (7 * 0.6)));
     
     let storeNameHtml = '';
     if (productLabelSettings.showStoreName !== false) {
@@ -18977,7 +19883,7 @@ function buildLabelHTML(p, labelType, options = {}) {
     
     let priceHtml = '';
     if (productLabelSettings.showPrice !== false) {
-      priceHtml = `<div class="label-price">${priceFormatted}</div>`;
+      priceHtml = `<div class="label-price" style="font-size: ${muat(priceFormatted, 12)}pt;">${priceFormatted}</div>`;
     }
     
     let barcodeHtml = '';
@@ -18995,9 +19901,9 @@ function buildLabelHTML(p, labelType, options = {}) {
       : '';
     
     return `
-      <div class="label-item-print product-label" style="width: ${productLabelSettings.width}mm; height: ${productLabelSettings.height}mm;">
+      <div class="label-item-print product-label" style="width: ${lebarLabel}mm; height: ${tinggiLabel}mm;">
         ${storeNameHtml}
-        <div class="label-name">${escapeHtml(productName)}</div>
+        <div class="label-name" style="font-size: ${muat(productName, 9, 7)}pt;">${escapeHtml(productName)}</div>
         ${rackHtml}
         ${priceHtml}
         ${barcodeHtml}
@@ -19005,10 +19911,7 @@ function buildLabelHTML(p, labelType, options = {}) {
     `;
   } else {
     // Shelf Label
-    let productName = p.nama || '';
-    if (productName.length > labelSettings.chars) {
-      productName = productName.substring(0, labelSettings.chars) + '...';
-    }
+    const productName = singkatNama(p.nama, Math.min(labelSettings.chars || 25, (lebarLabel - 4) * 2.835 / (8 * 0.6)));
     
     let barcodeHtmlStr = '';
     if (labelSettings.showBarcode) {
@@ -19017,7 +19920,10 @@ function buildLabelHTML(p, labelType, options = {}) {
     
     let priceHtmlStr = '';
     if (labelSettings.showPrice) {
-       const pfs = labelSettings.priceFontSize || 24;
+       // Harga tidak boleh mendesak nama produk: pakai sisa tinggi label setelah nama toko, nama barang, rak, barcode
+       const adaRak = (options.showRack !== undefined ? options.showRack : (labelSettings.showRack !== false));
+       const sisa = tinggiLabel * 2.835 - 21 - (labelSettings.nameFontSize || 12) * 1.15 - (adaRak ? 11 : 0) - (labelSettings.showBarcode ? 21 : 0);
+       const pfs = Math.max(8, Math.min(muat(priceFormatted, labelSettings.priceFontSize || 24, 8), Math.floor(sisa / 1.08)));
        const pfw = labelSettings.priceFontWeight || 900;
        const priceStyle = getLabelFontStyle(pfs, pfw);
        priceHtmlStr = `
@@ -19027,7 +19933,7 @@ function buildLabelHTML(p, labelType, options = {}) {
        `;
     }
 
-    const nfs = labelSettings.nameFontSize || 12;
+    const nfs = muat(productName, labelSettings.nameFontSize || 12, 8);
     const nfw = labelSettings.nameFontWeight || 800;
     const nameStyle = getLabelFontStyle(nfs, nfw);
 
@@ -19038,7 +19944,7 @@ function buildLabelHTML(p, labelType, options = {}) {
       : '';
 
     return `
-      <div class="label-item-print shelf-label" style="width: ${labelSettings.width}mm; height: ${labelSettings.height}mm;">
+      <div class="label-item-print shelf-label" style="width: ${lebarLabel}mm; height: ${tinggiLabel}mm;">
         <div class="label-store">${escapeHtml(storeName)}</div>
         <div class="label-name" style="${nameStyle}">${escapeHtml(productName)}</div>
         ${rackHtmlStr}
@@ -19104,6 +20010,7 @@ function printLabels() {
 
 // Fungsi Simpan Label Langsung ke PDF (Single & Bulk)
 function saveLabelAsPDF(mode = 'single') {
+  if (kertasLabel() === 'lembar' && !ukuranStiker()) { bukaAturStiker(); return; }
   let labelType = 'shelf';
   let qtyList = [];
   let gapVal = 0.5;
@@ -19165,129 +20072,15 @@ function saveLabelAsPDF(mode = 'single') {
   let labelsHtml = '';
   qtyList.forEach(item => {
     for (let i = 0; i < item.qty; i++) {
-      labelsHtml += buildLabelHTML(item.prod, labelType, { showRack });
+      labelsHtml += buildLabelHTML(item.prod, labelType, { showRack }) + '<!--L-->';
     }
   });
 
-  const pdfDoc = `
-    <!DOCTYPE html>
-    <html lang="id">
-    <head>
-      <meta charset="UTF-8">
-      <title>Simpan_Label_Harga_${Date.now()}.pdf</title>
-      <style>
-        @page {
-          size: auto portrait;
-          margin: 0;
-        }
-        body {
-          margin: 0;
-          padding: 0;
-          background: #f8fafc;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-        }
-        .pdf-toolbar {
-          position: sticky;
-          top: 0;
-          background: #ffffff;
-          padding: 12px 20px;
-          border-bottom: 1.5px solid #e2e8f0;
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          box-shadow: 0 4px 6px -1px rgba(0,0,0,0.06);
-          z-index: 1000;
-        }
-        .pdf-toolbar .btn {
-          padding: 8px 18px;
-          font-size: 13px;
-          font-weight: 700;
-          border-radius: 8px;
-          cursor: pointer;
-          border: none;
-          transition: 0.15s;
-        }
-        .btn-pdf {
-          background: #4f46e5;
-          color: white;
-        }
-        .btn-pdf:hover { background: #4338ca; }
-        .btn-close {
-          background: #64748b;
-          color: white;
-          margin-left: 8px;
-        }
-        .pdf-container {
-          padding-top: ${Math.max(0, mtVal)}mm;
-          padding-left: ${Math.max(0, mlVal)}mm;
-          display: flex;
-          flex-wrap: wrap;
-          align-content: flex-start !important;
-          align-items: flex-start !important;
-          justify-content: flex-start;
-          gap: ${effectiveGap}mm;
-          background: #ffffff;
-          box-sizing: border-box;
-          height: auto !important;
-          min-height: 0 !important;
-        }
-        .label-item-print {
-          border: 1px dashed #cbd5e1;
-          box-sizing: border-box;
-          page-break-inside: avoid;
-          break-inside: avoid;
-          text-align: center;
-          background: white;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          overflow: hidden;
-          margin-top: ${mtMargin}mm !important;
-          margin-bottom: ${mbMargin}mm !important;
-          margin-left: ${mlMargin}mm !important;
-          margin-right: ${mrMargin}mm !important;
-        }
-        .label-item-print.product-label {
-          width: ${productLabelSettings.width || 50}mm;
-          height: ${productLabelSettings.height || 30}mm;
-          font-size: 8pt;
-        }
-        .label-item-print.shelf-label {
-          width: ${labelSettings.width || 60}mm;
-          height: ${labelSettings.height || 30}mm;
-          font-size: 10pt;
-          border: 2px solid #000;
-        }
-        .label-store { font-size: 8pt; font-weight: 700; text-transform: uppercase; color: #475569; }
-        .label-name { font-weight: 800; color: #000; margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
-        .label-price { font-weight: 900; font-size: 14pt; color: #000; }
-        .label-barcode-svg { max-width: 90%; }
-        .label-barcode-text { font-family: monospace; font-size: 8pt; }
-        @media print {
-          .pdf-toolbar { display: none !important; }
-          body { background: white !important; }
-          .pdf-container { padding: 0 !important; }
-        }
-      </style>
-    </head>
-    <body>
-      <div class="pdf-toolbar">
-        <div>
-          <strong style="font-size: 15px; color: #1e293b;">📄 Simpan Label ke Format PDF</strong>
-          <span style="font-size: 12px; color: #64748b; margin-left: 8px;">(Pilih 'Save as PDF' di jendela cetak)</span>
-        </div>
-        <div>
-          <button class="btn btn-pdf" onclick="window.print()">💾 Simpan sebagai PDF</button>
-          <button class="btn btn-close" onclick="window.close()">✕ Tutup</button>
-        </div>
-      </div>
-      <div class="pdf-container">
-        ${labelsHtml}
-      </div>
-    </body>
-    </html>
-  `;
+  const pdfDoc = dokumenLabel({
+    judul: `Simpan_Label_Harga_${Date.now()}`, pdf: true, mulai: mulaiStiker(mode), labelsHtml, gapVal, mtVal, mlVal,
+    jumlah: qtyList.reduce((a, x) => a + x.qty, 0), tinggi: Number((labelType === 'product' ? productLabelSettings : labelSettings).height) || 30,
+    toolbar: `<button class="btn" style="background:#4f46e5" onclick="window.print()">💾 Simpan sebagai PDF</button><button class="btn" style="background:#64748b" onclick="window.close()">✕ Tutup</button>`
+  });
 
   pdfWindow.document.open();
   pdfWindow.document.write(pdfDoc);
@@ -19611,6 +20404,7 @@ async function discontinueSelectedProducts() {
 }
 
 function openBulkPrintLabelModal() {
+  siapkanPilihanKertasLabel();
   if (selectedProductIds.size === 0) {
     alert("Pilih minimal satu produk!");
     return;
@@ -19835,24 +20629,39 @@ function submitSettleDebt() {
     return;
   }
   
-  const originalSisa = tx.sisa_piutang || 0;
-  const originalBayar = tx.bayar || 0;
-  
-  if (payAmount >= originalSisa) {
-    // Lunas
-    tx.sisa_piutang = 0;
-    tx.status_pembayaran = 'Lunas';
-    tx.kembalian = payAmount - originalSisa;
-    tx.bayar = originalBayar + originalSisa;
-    alert(`Pelunasan berhasil! Bon lunas. Kembalian: Rp ${formatRupiah(tx.kembalian)}`);
-  } else {
-    // Cicil / bayar sebagian
-    tx.sisa_piutang = originalSisa - payAmount;
-    tx.status_pembayaran = 'Bon';
-    tx.kembalian = 0;
-    tx.bayar = originalBayar + payAmount;
-    alert(`Pembayaran cicilan berhasil! Sisa piutang sekarang: Rp ${formatRupiah(tx.sisa_piutang)}`);
-  }
+  // Dicatat sebagai cicilan hari ini (sama seperti Buku Hutang), supaya masuk ke laci shift yang menerima uangnya
+  const originalSisa = Number(tx.sisa_piutang) || 0;
+  const dibayar = Math.min(payAmount, originalSisa);
+  tx.sisa_piutang = originalSisa - dibayar;
+  tx.status_pembayaran = tx.sisa_piutang > 0 ? 'Bon' : 'Lunas';
+  if (!Array.isArray(tx.riwayat_pelunasan)) tx.riwayat_pelunasan = [];
+  tx.riwayat_pelunasan.push({
+    waktu: new Date().toISOString(),
+    bayar: dibayar,
+    metode: 'Tunai',
+    kasir: activeCashier || 'Admin',
+    id_shift: idShiftKini(),
+    catatan: tx.sisa_piutang > 0 ? 'Cicilan Hutang' : 'Pelunasan Penuh'
+  });
+  const kasMasuk = {
+    id: 'EXP_' + Date.now(),
+    tanggal: new Date().toISOString(),
+    tipe: 'masuk',
+    nominal: dibayar,
+    kategori: 'Pelunasan Piutang',
+    is_debt_payment: true,
+    txId: tx.id,
+    sumberDana: 'laci_kasir',
+    keterangan: `Pelunasan Bon #${tx.id} (${tx.nama_pelanggan || 'Pelanggan'})`,
+    staff: activeCashier || 'Admin',
+    id_shift: idShiftKini()
+  };
+  if (!Array.isArray(expenses)) expenses = [];
+  expenses.unshift(kasMasuk);
+  saveExpensesLocally();
+  if (firebaseDb && typeof getStorePath === 'function') firebaseDb.ref(getStorePath('expenses/' + kasMasuk.id)).set(kasMasuk);
+  if (tx.sisa_piutang <= 0) alert(`✅ Bon lunas. Kembalian: Rp ${formatRupiah(payAmount - dibayar)}`);
+  else alert(`✅ Cicilan dicatat. Sisa piutang: Rp ${formatRupiah(tx.sisa_piutang)}`);
   
   // Simpan ke LocalStorage
   saveTransactionsLocally();
@@ -19869,38 +20678,182 @@ function submitSettleDebt() {
 
 // --- MODUL SHIFT KARYAWAN (SISTEM SHIFT BARU BERBASIS DAFTAR KARYAWAN) ---
 
+// Satu komputer = satu laci = satu shift berjalan (activeShift). Data ini tidak ikut disimpan di akun karyawan,
+// supaya shift tidak hilang/hidup lagi saat daftar karyawan disinkronkan dari cloud.
 function getStaffActiveShift(staffName) {
-  if (!staffName) staffName = activeCashier;
-  const staff = staffAccounts.find(s => s.name === staffName);
-  if (staff && staff.shiftStatus === 'aktif' && staff.shiftData) {
-    return staff.shiftData;
+  bersihkanShiftBasi();
+  const nama = staffName || activeCashier;
+  return activeShift && activeShift.nama_kasir === nama ? activeShift : null;
+}
+
+function bersihkanShiftBasi() {
+  if (activeShift && activeShift.id_shift && shifts.some(s => s && s.id_shift === activeShift.id_shift && s.status === 'ditutup')) {
+    activeShift = null;
+    localStorage.removeItem('kasir_active_shift');
   }
-  return null;
+}
+
+// Gabungkan riwayat shift dari cloud tanpa menghapus catatan yang baru ada di komputer ini
+function gabungShift(masuk) {
+  const peta = new Map();
+  (shifts || []).forEach(s => { if (s && s.id_shift) peta.set(s.id_shift, s); });
+  (masuk || []).forEach(s => {
+    if (!s || !s.id_shift) return;
+    const l = peta.get(s.id_shift);
+    if (!(l && l.status === 'ditutup' && s.status !== 'ditutup')) peta.set(s.id_shift, s);
+  });
+  shifts = [...peta.values()].sort((a, b) => String(a.waktu_buka || a.waktu_tutup || '').localeCompare(String(b.waktu_buka || b.waktu_tutup || '')));
+  localStorage.setItem('kasir_shifts', JSON.stringify(shifts));
+}
+
+function simpanShift(s) {
+  gabungShift([s]);
+  if (firebaseDb && typeof getStorePath === 'function') {
+    firebaseDb.ref(getStorePath('shifts/' + s.id_shift)).set(JSON.parse(JSON.stringify(s))).catch(err => {
+      console.warn('⚠️ Gagal sinkronisasi data shift ke cloud:', err.message);
+    });
+  }
+}
+
+const idShiftKini = () => (activeShift ? activeShift.id_shift : null);
+
+// Shift terakhir yang ditutup di komputer ini: sisa uangnya menjadi modal shift berikutnya
+function shiftSebelumnya() {
+  const milik = shifts.filter(s => s && s.status === 'ditutup' && s.waktu_tutup && (!isMultiPosEnabled || (s.terminal || 'Kasir 1') === (posTerminalName || 'Kasir 1')));
+  const s = milik.sort((a, b) => b.waktu_tutup.localeCompare(a.waktu_tutup))[0];
+  return s && s.sisa_laci !== undefined ? s : null;
+}
+
+function infoTitipanLaci() {
+  const s = shiftSebelumnya();
+  if (!s) return 'Hitung uang yang ada di laci saat mulai kerja.';
+  return `Sisa laci dari ${escapeHtml(s.nama_kasir)}: <b>Rp ${formatRupiah(s.sisa_laci)}</b>. Hitung ulang uangnya; ubah angkanya bila berbeda.`;
+}
+
+function buatShiftBaru(nama, jenis, modal) {
+  const lalu = shiftSebelumnya();
+  const s = {
+    id_shift: 'SH-' + Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 90 + 10),
+    nama_kasir: nama,
+    terminal: posTerminalName || 'Kasir 1',
+    jenis_shift: jenis,
+    waktu_buka: new Date().toISOString(),
+    modal_awal: modal,
+    status: 'aktif'
+  };
+  if (lalu) {
+    s.titipan_dari = lalu.nama_kasir;
+    s.titipan_laci = Number(lalu.sisa_laci) || 0;
+    s.selisih_serah_terima = modal - s.titipan_laci;
+  }
+  activeShift = s;
+  localStorage.setItem('kasir_active_shift', JSON.stringify(activeShift));
+  simpanShift(s);
+  return s;
+}
+
+// ─── HITUNGAN UANG LACI ───
+const pelunasanTunai = p => !!p && (p.metode === 'Tunai' || p.metode === 'Bon' || p.diganti_cash === true || !p.metode);
+const pelunasanDP = p => /^(uang muka|dp)\b/i.test(String((p && p.catatan) || ''));
+
+// Uang tunai bersih yang masuk (atau keluar, bila minus) laci dari sebuah transaksi, termasuk semua cicilannya
+function kasTunaiTransaksi(tx) {
+  if (!tx) return 0;
+  const n = v => Number(v) || 0;
+  const cicilan = (Array.isArray(tx.riwayat_pelunasan) ? tx.riwayat_pelunasan : []);
+  const lunas = cicilan.filter(pelunasanTunai).reduce((a, p) => a + n(p.bayar), 0);
+  if (tx.is_manual_debt) return lunas - (tx.sumber_dana === 'saldo_penjualan' ? n(tx.total) : 0);
+  const bersih = n(tx.bayar) - n(tx.kembalian);
+  const m = tx.metode_pembayaran || 'Tunai';
+  if (tx.status_pembayaran === 'Bon' || m === 'Bon' || cicilan.length) return Math.max(lunas, ['QRIS', 'Transfer', 'Debit'].includes(m) ? 0 : bersih);
+  if (m === 'Tabungan') return tx.diganti_cash === true ? n(tx.total) : -n(tx.kelebihan_voucher_tunai);
+  const tabungan = tx.diganti_cash === true ? n(tx.bayar_tabungan) : 0;
+  if (m === 'Tunai' || tx.diganti_cash === true) return bersih + tabungan;
+  return -n(tx.kelebihan_voucher_tunai);
+}
+
+// Catat selisih uang saat transaksi diedit, supaya shift yang mengedit hanya menanggung selisihnya
+function catatKoreksiKas(tx, kasLama) {
+  const beda = kasTunaiTransaksi(tx) - kasLama;
+  if (beda) tx.koreksi_kas = [...(Array.isArray(tx.koreksi_kas) ? tx.koreksi_kas : []), { waktu: new Date().toISOString(), kasir: activeCashier || 'Kasir', id_shift: idShiftKini(), selisih: beda }];
+}
+
+function hitungKasShift(shift) {
+  const mulai = new Date(shift.waktu_buka).getTime();
+  const akhir = shift.waktu_tutup ? new Date(shift.waktu_tutup).getTime() : Infinity;
+  // Catatan yang punya nomor shift dicocokkan dari nomornya; catatan lama dari waktu + nama kasir
+  const milik = (id, waktu, nama) => {
+    if (id) return id === shift.id_shift;
+    const t = waktu ? new Date(waktu).getTime() : 0;
+    return t >= mulai && t <= akhir && (!nama || nama === shift.nama_kasir);
+  };
+  const h = { transaksi: 0, tunai: 0, pelunasan: 0, koreksi: 0, kasMasuk: 0, kasKeluar: 0, bayarSales: 0, nonTunai: 0, omzet: 0 };
+  transactions.forEach(tx => {
+    const koreksi = Array.isArray(tx.koreksi_kas) ? tx.koreksi_kas : [];
+    const cicilan = (Array.isArray(tx.riwayat_pelunasan) ? tx.riwayat_pelunasan : []).filter(p => pelunasanTunai(p) && !pelunasanDP(p));
+    if (milik(tx.id_shift, tx.waktu, tx.kasir)) {
+      const jumlah = (a, f) => a.reduce((x, y) => x + (Number(f(y)) || 0), 0);
+      h.tunai += kasTunaiTransaksi(tx) - jumlah(cicilan, p => p.bayar) - jumlah(koreksi, k => k.selisih);
+      if (!tx.is_manual_debt) {
+        h.transaksi++;
+        h.omzet += Number(tx.total) || 0;
+        if (['QRIS', 'Transfer', 'Debit'].includes(tx.metode_pembayaran) && tx.diganti_cash !== true) h.nonTunai += (Number(tx.bayar) || 0);
+      }
+    }
+    cicilan.forEach(p => { if (milik(p.id_shift, p.waktu, p.kasir)) h.pelunasan += Number(p.bayar) || 0; });
+    koreksi.forEach(k => { if (milik(k.id_shift, k.waktu, k.kasir)) h.koreksi += Number(k.selisih) || 0; });
+  });
+  (Array.isArray(expenses) ? expenses : []).forEach(e => {
+    if (!e || e.sumberDana !== 'laci_kasir' || !milik(e.id_shift, e.tanggal, e.staff || e.pencatat)) return;
+    if (e.tipe !== 'masuk') h.kasKeluar += Number(e.nominal) || 0;
+    // Pelunasan bon sudah dihitung dari riwayat transaksinya
+    else if (!(e.is_debt_payment === true || String(e.kategori || '').toLowerCase().includes('pelunasan piutang'))) h.kasMasuk += Number(e.nominal) || 0;
+  });
+  (Array.isArray(salesDeliveries) ? salesDeliveries : []).forEach(d => (Array.isArray(d.riwayatBayar) ? d.riwayatBayar : []).forEach(b => {
+    if (b && b.id_shift === shift.id_shift && (b.sumberDana || d.sumberDana) === 'saldo_penjualan') h.bayarSales += Number(b.nominal) || 0;
+  }));
+  h.modal = Number(shift.modal_awal) || 0;
+  h.masuk = h.tunai + h.pelunasan + h.koreksi;
+  h.estimasi = h.modal + h.masuk + h.kasMasuk - h.kasKeluar - h.bayarSales;
+  return h;
 }
 
 function updateShiftStatusUI() {
+  bersihkanShiftBasi();
+  const tampil = appConfig.strictShift || isStaffLoginEnabled || !!activeShift ? 'flex' : 'none';
+  ['buka-shift-wrapper', 'm3-sheet-shift-item'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = tampil; });
   const btnText = document.getElementById('shift-status-text');
   const btnStatus = document.getElementById('btn-shift-status');
   if (!btnText || !btnStatus) return;
-  
-  // Periksa shift aktif untuk kasir yang saat ini login
-  const currentStaffShift = getStaffActiveShift(activeCashier);
-  
-  if (currentStaffShift) {
-    btnText.textContent = `Shift Aktif`;
-    btnStatus.title = `Shift Aktif: ${activeCashier}`;
-    btnStatus.style.borderColor = '#16a34a';
-    btnStatus.style.color = '#16a34a';
-    btnStatus.style.background = 'rgba(22, 163, 74, 0.08)';
-    btnStatus.style.boxShadow = '0 0 10px rgba(22, 163, 74, 0.2)';
-  } else {
-    btnText.textContent = `Buka Shift`;
-    btnStatus.title = `Buka Shift (${activeCashier || 'Kasir'})`;
-    btnStatus.style.borderColor = 'var(--border-color)';
-    btnStatus.style.color = 'var(--text-main)';
-    btnStatus.style.background = 'var(--bg-surface-elevated)';
-    btnStatus.style.boxShadow = '0 2px 4px rgba(0,0,0,0.02)';
-  }
+  const aktif = !!activeShift;
+  btnText.textContent = aktif ? 'Shift Aktif' : 'Buka Shift';
+  btnStatus.title = aktif ? `Shift Aktif: ${activeShift.nama_kasir}. Klik untuk tutup shift` : `Buka Shift (${activeCashier || 'Kasir'})`;
+  btnStatus.style.borderColor = aktif ? '#16a34a' : 'var(--border-color)';
+  btnStatus.style.color = aktif ? '#16a34a' : 'var(--text-main)';
+  btnStatus.style.background = aktif ? 'rgba(22, 163, 74, 0.08)' : 'var(--bg-surface-elevated)';
+  btnStatus.style.boxShadow = aktif ? '0 0 10px rgba(22, 163, 74, 0.2)' : '0 2px 4px rgba(0,0,0,0.02)';
+}
+
+// ─── JADWAL SHIFT: semua pilihan mengikuti "Master Jam Operasional Shift Toko" ───
+function daftarJadwalShift() {
+  const d = { shift1: ['Shift 1 (Pagi)', '07:00', '15:00'], shift2: ['Shift 2 (Siang)', '15:00', '21:00'], shift3: ['Shift 3 (Malam)', '21:00', '07:00'] };
+  return [...Object.keys(d).map(k => { const s = (masterShiftSchedule || {})[k] || {}; return `${s.name || d[k][0]} (${s.start || d[k][1]} - ${s.end || d[k][2]})`; }), 'Shift Fleksibel / Full Day'];
+}
+const jamJadwal = teks => (String(teks || '').match(/\((\d{1,2}:\d{2} - \d{1,2}:\d{2})\)\s*$/) || [])[1] || '';
+// Jadwal lama "Shift Pagi (07:00 - 15:00)" disamakan dengan pilihan master yang jamnya sama
+function samakanJadwal(teks) {
+  if (!teks) return daftarJadwalShift()[0];
+  const d = daftarJadwalShift();
+  if (d.includes(teks)) return teks;
+  return (/^Shift (Pagi|Siang|Malam) \(/.test(teks) && d.find(x => jamJadwal(x) === jamJadwal(teks))) || teks;
+}
+function isiPilihanJadwal(select, nilai, denganKustom) {
+  if (!select) return;
+  const d = daftarJadwalShift();
+  const v = samakanJadwal(nilai);
+  if (!denganKustom && !d.includes(v)) d.unshift(v);
+  select.innerHTML = d.map(x => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('') + (denganKustom ? '<option value="custom">⚙️ Kustom Jam Sendiri...</option>' : '');
+  select.value = d.includes(v) ? v : 'custom';
 }
 
 function openShiftModal() {
@@ -19908,318 +20861,161 @@ function openShiftModal() {
   const body = document.getElementById('shift-modal-body');
   const title = document.getElementById('shift-modal-title');
   if (!modal || !body || !title) return;
-  
-  const currentStaff = staffAccounts.find(s => s.name === activeCashier) || {
-    name: activeCashier || 'Kasir',
-    assignedShift: 'Shift Pagi (07:00 - 15:00)',
-    shiftStatus: 'off'
-  };
+  bersihkanShiftBasi();
+  const kasirLogin = isStaffLoginEnabled && currentUserRole === 'staff';
+  const tombolRiwayat = '<button type="button" class="btn btn-secondary" style="width: 100%;" onclick="openRiwayatShift()">📋 Riwayat Shift &amp; Serah Terima</button>';
+  const kolom = 'width: 100%; padding: 0.65rem; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); background: var(--bg-surface-elevated); font-size: 0.95rem; font-weight: 600; color: var(--text-main);';
+  const label = 'font-weight: 600; color: var(--text-main); margin-bottom: 0.35rem; display: block;';
+  const ket = 'font-size: 0.78rem; color: var(--text-muted); margin-top: 0.35rem;';
 
-  const currentShiftData = getStaffActiveShift(currentStaff.name);
-  
-  if (!currentShiftData) {
-    // FORM BUKA SHIFT KARYAWAN
-    title.textContent = `Buka Shift: ${currentStaff.name}`;
-    
-    let staffSelectOptions = staffAccounts.map(s => {
-      const isSelected = s.name === currentStaff.name ? 'selected' : '';
-      return `<option value="${escapeHtml(s.name)}" ${isSelected}>${escapeHtml(s.name)} (${s.assignedShift || 'Reguler'})</option>`;
-    }).join('');
-
-    if (!staffSelectOptions) {
-      staffSelectOptions = `<option value="${activeCashier}">${activeCashier}</option>`;
-    }
-
+  if (!activeShift) {
+    title.textContent = 'Buka Shift';
+    const nama = kasirLogin ? [activeCashier] : [...new Set([...(isStaffLoginEnabled ? ['Owner Toko'] : [activeCashier || 'Kasir']), ...staffAccounts.map(s => s.name)])];
+    const lalu = shiftSebelumnya();
     body.innerHTML = `
       <div style="display: flex; flex-direction: column; gap: 1rem;">
         <div class="form-group" style="margin-bottom: 0;">
-          <label style="font-weight: 600; color: var(--text-main); margin-bottom: 0.4rem; display: block;">Karyawan Bertugas</label>
-          <select id="shift-kasir-select" class="form-control" onchange="onShiftCashierChanged(this.value)" style="width: 100%; padding: 0.65rem; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); background: var(--bg-surface-elevated); font-size: 0.95rem; font-weight: 600;">
-            ${staffSelectOptions}
+          <label style="${label}">Karyawan Bertugas</label>
+          <select id="shift-kasir-select" class="form-control" onchange="onShiftCashierChanged(this.value)" style="${kolom}">
+            ${nama.map(n => `<option value="${escapeHtml(n)}" ${n === activeCashier ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group" style="margin-bottom: 0;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
-            <label style="font-weight: 600; color: var(--text-main); margin: 0;">Jadwal Shift Kerja</label>
-            <span style="font-size: 0.75rem; color: var(--color-primary); cursor: pointer; font-weight: 600;" onclick="toggleOpenShiftEditHours()">✏️ Ubah Jam Shift Ini</span>
-          </div>
-          <input type="text" id="shift-jenis-display" class="form-control" value="${currentStaff.assignedShift || 'Shift Pagi (07:00 - 15:00)'}" style="width: 100%; padding: 0.65rem; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); background: var(--bg-surface); font-size: 0.95rem; font-weight: 600; color: var(--text-main);">
-          
-          <!-- Panel Cepat Ganti Jam Shift -->
-          <div id="open-shift-quick-edit" style="display: none; margin-top: 0.5rem; background: rgba(59,130,246,0.05); border: 1px dashed var(--color-primary); padding: 0.65rem; border-radius: 8px;">
-            <div style="font-size: 0.78rem; font-weight: 700; color: var(--color-primary); margin-bottom: 0.35rem;">Pilih Template atau Atur Jam:</div>
-            <div style="display: flex; gap: 0.35rem; flex-wrap: wrap; margin-bottom: 0.5rem;">
-              <button type="button" class="btn btn-secondary btn-sm" style="font-size: 0.73rem; padding: 2px 7px;" onclick="setShiftDisplayValue('Shift Pagi (07:00 - 15:00)')">Pagi (07-15)</button>
-              <button type="button" class="btn btn-secondary btn-sm" style="font-size: 0.73rem; padding: 2px 7px;" onclick="setShiftDisplayValue('Shift Siang (15:00 - 21:00)')">Siang (15-21)</button>
-              <button type="button" class="btn btn-secondary btn-sm" style="font-size: 0.73rem; padding: 2px 7px;" onclick="setShiftDisplayValue('Shift Malam (21:00 - 07:00)')">Malam (21-07)</button>
-              <button type="button" class="btn btn-secondary btn-sm" style="font-size: 0.73rem; padding: 2px 7px;" onclick="setShiftDisplayValue('Shift Fleksibel / Full Day')">Fleksibel</button>
-            </div>
-            <div style="display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap;">
-              <input type="time" id="open-shift-time-start" value="08:00" style="padding: 0.25rem 0.4rem; border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.8rem; background: var(--bg-surface);">
-              <span style="font-size: 0.8rem; color: var(--text-muted);">s/d</span>
-              <input type="time" id="open-shift-time-end" value="16:00" style="padding: 0.25rem 0.4rem; border: 1px solid var(--border-color); border-radius: 4px; font-size: 0.8rem; background: var(--bg-surface);">
-              <button type="button" class="btn btn-primary btn-sm" style="font-size: 0.75rem; padding: 3px 8px;" onclick="applyOpenShiftCustomHours()">Terapkan Jam</button>
-            </div>
-          </div>
+          <label style="${label}">Jadwal Shift Kerja</label>
+          <select id="shift-jenis-display" class="form-control" style="${kolom}"></select>
         </div>
         <div class="form-group" style="margin-bottom: 0;">
-          <label style="font-weight: 600; color: var(--text-main); margin-bottom: 0.4rem; display: block;">Modal Awal / Uang Laci Kasir (Rp)</label>
-          <div style="position: relative;">
-            <span style="position: absolute; left: 1rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-weight: 600;">Rp</span>
-            <input type="text" id="shift-modal-awal" class="form-control" placeholder="100.000" onkeyup="formatRupiahInput(this)" style="width: 100%; padding: 0.75rem 1rem 0.75rem 2.5rem; border-radius: var(--border-radius-sm); border: 1px solid var(--border-color); font-size: 1.1rem; font-weight: 700;">
-          </div>
-          <span style="font-size: 0.78rem; color: var(--text-muted); display: block; margin-top: 0.35rem;">Masukkan uang tunai pecahan kecil yang ada di laci saat mulai kerja.</span>
+          <label style="${label}">Modal Awal / Uang di Laci (Rp)</label>
+          <input type="text" inputmode="numeric" id="shift-modal-awal" class="form-control" placeholder="0" oninput="formatRupiahInput(this)" value="${lalu ? formatRupiah(lalu.sisa_laci) : ''}" style="${kolom} font-size: 1.15rem; font-weight: 700;">
+          <div style="${ket}">${infoTitipanLaci()}</div>
         </div>
-        <button class="btn btn-primary" style="width: 100%; padding: 0.85rem; font-size: 1rem; font-weight: 700; margin-top: 0.5rem; box-shadow: var(--shadow-md);" onclick="submitOpenStaffShift()">🚀 Mulai &amp; Buka Shift Karyawan</button>
-      </div>
-    `;
+        <button class="btn btn-primary" style="width: 100%; padding: 0.85rem; font-size: 1rem; font-weight: 700;" onclick="submitOpenStaffShift()">Buka Shift</button>
+        ${tombolRiwayat}
+      </div>`;
+    onShiftCashierChanged(document.getElementById('shift-kasir-select').value);
   } else {
-    // FORM TUTUP SHIFT KARYAWAN
-    title.textContent = `Tutup Shift: ${currentStaff.name}`;
-    
-    const startTime = new Date(currentShiftData.waktu_buka).getTime();
-    let totalUangMasuk = 0;
-    let totalTransaksiCount = 0;
-    
-    transactions.forEach(tx => {
-      const txTime = new Date(tx.waktu).getTime();
-      const txKoreksiTime = tx.waktu_koreksi ? new Date(tx.waktu_koreksi).getTime() : 0;
-      const isShiftTx = txTime >= startTime && (!tx.kasir || tx.kasir === currentStaff.name);
-      const isShiftCorrection = !isShiftTx && txKoreksiTime >= startTime && (!tx.kasir_koreksi || tx.kasir_koreksi === currentStaff.name);
-
-      // 1. Transaksi baru selama shift ini
-      if (isShiftTx) {
-        totalTransaksiCount++;
-        if (tx.metode_pembayaran === 'Tunai' || tx.diganti_cash === true) {
-          const cashMasuk = (Number(tx.bayar) || 0) - (Number(tx.kembalian) || 0);
-          if (cashMasuk > 0) totalUangMasuk += cashMasuk;
-        }
-      } else if (isShiftCorrection) {
-        // Transaksi lama yang diedit pada shift berjalan dan uangnya dimasukkan ke laci kasir
-        if (tx.metode_pembayaran === 'Tunai' || tx.diganti_cash === true) {
-          const cashMasuk = (Number(tx.bayar) || 0) - (Number(tx.kembalian) || 0);
-          if (cashMasuk > 0) totalUangMasuk += cashMasuk;
-        }
-      }
-
-      // 2. Pelunasan cicilan piutang / Bon yang dibayar tunai selama shift ini
-      if (Array.isArray(tx.riwayat_pelunasan)) {
-        tx.riwayat_pelunasan.forEach(p => {
-          const pTime = p.waktu ? new Date(p.waktu).getTime() : 0;
-          if (pTime >= startTime && (!p.kasir || p.kasir === currentStaff.name) && (p.metode === 'Tunai' || p.diganti_cash === true)) {
-            totalUangMasuk += (Number(p.bayar) || 0);
-          }
-        });
-      }
-    });
-
-    let kasMasukLaci = 0;
-    let kasKeluarLaci = 0;
-    if (Array.isArray(expenses)) {
-      expenses.forEach(e => {
-        if (e.sumberDana === 'laci_kasir') {
-          const eTime = e.tanggal ? new Date(e.tanggal).getTime() : 0;
-          if (eTime >= startTime) {
-            if (e.tipe === 'masuk') {
-              // Jangan hitung ganda pelunasan hutang karena sudah dihitung dari tx.riwayat_pelunasan di atas
-              const isDebtPayment = e.is_debt_payment === true || 
-                (e.kategori && e.kategori.toLowerCase().includes('pelunasan piutang')) ||
-                (e.id && String(e.id).startsWith('EXP_') && e.kategori === 'Pelunasan Piutang');
-              if (!isDebtPayment) {
-                kasMasukLaci += (Number(e.nominal) || 0);
-              }
-            } else {
-              kasKeluarLaci += (Number(e.nominal) || 0);
-            }
-          }
-        }
-      });
+    if (kasirLogin && activeShift.nama_kasir !== activeCashier) {
+      alert(`⚠️ Shift yang berjalan di komputer ini milik "${activeShift.nama_kasir}".\nHanya ${activeShift.nama_kasir} atau Owner yang bisa menutupnya.`);
+      return;
     }
-    
-    const modalAwal = Number(currentShiftData.modal_awal) || 0;
-    const estimasiLaci = Math.max(0, modalAwal + totalUangMasuk + kasMasukLaci - kasKeluarLaci);
-    
+    title.textContent = `Tutup Shift: ${activeShift.nama_kasir}`;
+    const h = hitungKasShift(activeShift);
+    const buka = new Date(activeShift.waktu_buka);
+    const baris = (n, v, tanda) => v ? `<div style="display: flex; justify-content: space-between; gap: 1rem;"><span>${n}</span><strong style="color: var(--text-main);">${tanda || (v < 0 ? '−' : '+')} Rp ${formatRupiah(Math.abs(v))}</strong></div>` : '';
     body.innerHTML = `
-      <div style="display: flex; flex-direction: column; gap: 1.1rem;">
-        <div style="background: linear-gradient(135deg, rgba(22, 163, 74, 0.08) 0%, rgba(22, 163, 74, 0.03) 100%); padding: 1.25rem; border-radius: var(--border-radius-md); text-align: center; border: 1px solid rgba(22, 163, 74, 0.25);">
-          <div style="display: flex; justify-content: center; align-items: center; gap: 0.5rem; margin-bottom: 0.35rem;">
-            <span style="font-size: 0.82rem; font-weight: 700; color: #16a34a; text-transform: uppercase;">${currentShiftData.jenis_shift || 'Shift'}</span>
-            <span style="font-size: 0.78rem; color: var(--text-muted);">• Dimulai: ${new Date(currentShiftData.waktu_buka).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}</span>
-          </div>
-          <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.35rem; font-weight: 600;">Estimasi Uang Laci Seharusnya</p>
-          <h3 style="color: #16a34a; font-size: 1.9rem; margin: 0; font-weight: 800;">Rp ${formatRupiah(estimasiLaci)}</h3>
-          <div style="display: flex; justify-content: center; flex-wrap: wrap; gap: 0.35rem 0.65rem; margin-top: 0.6rem; font-size: 0.78rem; color: var(--text-muted);">
-            <span>Modal: <strong>Rp ${formatRupiah(modalAwal)}</strong></span>
-            <span>+</span>
-            <span>Tunai: <strong>Rp ${formatRupiah(totalUangMasuk)}</strong></span>
-            ${kasMasukLaci > 0 ? `<span>+</span> <span style="color:#16a34a;">Kas Masuk: <strong>Rp ${formatRupiah(kasMasukLaci)}</strong></span>` : ''}
-            ${kasKeluarLaci > 0 ? `<span>-</span> <span style="color:#dc2626;">Biaya Laci: <strong>Rp ${formatRupiah(kasKeluarLaci)}</strong></span>` : ''}
+      <div style="display: flex; flex-direction: column; gap: 1rem;">
+        <div style="background: rgba(22, 163, 74, 0.06); padding: 1rem; border-radius: var(--border-radius-md); border: 1px solid rgba(22, 163, 74, 0.25);">
+          <div style="font-size: 0.8rem; color: var(--text-muted); text-align: center;">${escapeHtml(activeShift.jenis_shift || 'Shift')} • Mulai ${buka.toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} • ${h.transaksi} transaksi</div>
+          <div style="font-size: 0.85rem; color: var(--text-muted); text-align: center; margin-top: 0.4rem; font-weight: 600;">Uang yang Seharusnya Ada di Laci</div>
+          <h3 id="shift-estimasi" style="color: #16a34a; font-size: 1.8rem; margin: 0 0 0.5rem; font-weight: 800; text-align: center;">Rp ${formatRupiah(h.estimasi)}</h3>
+          <div style="font-size: 0.8rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 0.2rem;">
+            ${baris('Modal awal', h.modal, ' ')}${baris('Penjualan tunai', h.tunai)}${baris('Pelunasan bon tunai', h.pelunasan)}${baris('Selisih edit transaksi lama', h.koreksi)}${baris('Kas masuk', h.kasMasuk)}${baris('Biaya / kas keluar', -h.kasKeluar)}${baris('Bayar nota sales', -h.bayarSales)}
           </div>
         </div>
-        
         <div class="form-group" style="margin-bottom: 0;">
-          <label style="font-weight: 600; color: var(--text-main); margin-bottom: 0.35rem; display: block;">Hitungan Fisik Uang di Laci Saat Ini (Rp)*</label>
-          <div style="position: relative;">
-            <span style="position: absolute; left: 1rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-weight: 600;">Rp</span>
-            <input type="text" id="shift-uang-fisik" class="form-control" placeholder="0" onkeyup="formatRupiahInput(this)" style="width: 100%; padding: 0.85rem 1rem 0.85rem 2.5rem; border-radius: var(--border-radius-md); border: 2px solid var(--border-color); font-size: 1.35rem; font-weight: 700; color: var(--text-main); background: var(--bg-surface-elevated);">
-          </div>
-          <p style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.35rem;">Hitung dan masukkan seluruh uang tunai yang ada di dalam laci kasir.</p>
+          <label style="${label}">1. Hitungan Uang di Laci Sekarang (Rp)*</label>
+          <input type="text" inputmode="numeric" id="shift-uang-fisik" class="form-control" placeholder="0" oninput="formatRupiahInput(this); hitungSisaLaci()" style="${kolom} font-size: 1.25rem; font-weight: 700;">
+          <div id="shift-info-selisih" style="${ket}">Hitung semua uang tunai di laci, termasuk modal awal.</div>
         </div>
-        <button class="btn btn-primary" style="width: 100%; padding: 0.9rem; font-size: 1.05rem; font-weight: 700; border-radius: var(--border-radius-md); box-shadow: var(--shadow-md); background: linear-gradient(to right, #ea580c, #c2410c); margin-top: 0.25rem;" onclick="submitCloseStaffShift('${escapeJsQuotes(currentStaff.name)}', ${totalUangMasuk}, ${estimasiLaci}, ${kasMasukLaci}, ${kasKeluarLaci}, ${totalTransaksiCount})">🔒 Akhiri Shift &amp; Simpan Rekap</button>
-      </div>
-    `;
+        <div class="form-group" style="margin-bottom: 0;">
+          <label style="${label}">2. Uang yang Diserahkan ke Owner / Disetor (Rp)</label>
+          <input type="text" inputmode="numeric" id="shift-uang-setor" class="form-control" placeholder="0 (kosongkan bila tidak ada)" oninput="formatRupiahInput(this); hitungSisaLaci()" style="${kolom}">
+          <input type="text" id="shift-penerima" class="form-control" placeholder="Diserahkan kepada siapa? (boleh kosong)" maxlength="40" style="${kolom} margin-top: 0.4rem; font-weight: 500;">
+          <div id="shift-info-sisa" style="${ket}">Sisanya tetap di laci sebagai modal shift berikutnya.</div>
+        </div>
+        <button class="btn btn-primary" style="width: 100%; padding: 0.85rem; font-size: 1rem; font-weight: 700;" onclick="submitCloseStaffShift()">🔒 Tutup Shift &amp; Simpan</button>
+        ${tombolRiwayat}
+      </div>`;
   }
-  
+  modal.style.display = 'flex';
   modal.classList.add('active');
 }
 
-function toggleOpenShiftEditHours() {
-  const panel = document.getElementById('open-shift-quick-edit');
-  if (panel) {
-    panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
-  }
+const angkaKolom = id => parseFloat(String(document.getElementById(id)?.value || '').replace(/\D/g, '')) || 0;
+const teksSelisih = v => v < 0 ? `Kurang Rp ${formatRupiah(-v)}` : v > 0 ? `Lebih Rp ${formatRupiah(v)}` : 'Uang pas';
+
+function hitungSisaLaci() {
+  if (!activeShift) return;
+  const isi = document.getElementById('shift-uang-fisik')?.value;
+  const fisik = angkaKolom('shift-uang-fisik'), setor = angkaKolom('shift-uang-setor');
+  const selisih = fisik - hitungKasShift(activeShift).estimasi;
+  const a = document.getElementById('shift-info-selisih'), b = document.getElementById('shift-info-sisa');
+  if (a) { a.textContent = isi ? teksSelisih(selisih) : 'Hitung semua uang tunai di laci, termasuk modal awal.'; a.style.color = !isi ? 'var(--text-muted)' : selisih < 0 ? '#dc2626' : '#16a34a'; }
+  if (b) { b.textContent = setor > fisik ? 'Uang yang diserahkan melebihi uang di laci!' : `Sisa di laci untuk shift berikutnya: Rp ${formatRupiah(fisik - setor)}`; b.style.color = setor > fisik ? '#dc2626' : 'var(--text-muted)'; }
 }
 
-function setShiftDisplayValue(val) {
-  const display = document.getElementById('shift-jenis-display');
-  if (display) display.value = val;
-}
-
-function applyOpenShiftCustomHours() {
-  const start = document.getElementById('open-shift-time-start')?.value || '08:00';
-  const end = document.getElementById('open-shift-time-end')?.value || '16:00';
-  const display = document.getElementById('shift-jenis-display');
-  if (display) {
-    display.value = `Shift Kustom (${start} - ${end})`;
-  }
-  const panel = document.getElementById('open-shift-quick-edit');
-  if (panel) panel.style.display = 'none';
-}
-
-function onShiftCashierChanged(selectedCashierName) {
-  const staff = staffAccounts.find(s => s.name === selectedCashierName);
-  const shiftDisplay = document.getElementById('shift-jenis-display');
-  if (staff && shiftDisplay) {
-    shiftDisplay.value = staff.assignedShift || 'Shift Pagi (07:00 - 15:00)';
-  }
+function onShiftCashierChanged(nama) {
+  const staff = staffAccounts.find(s => s.name === nama);
+  isiPilihanJadwal(document.getElementById('shift-jenis-display'), staff ? staff.assignedShift : 'Shift Fleksibel / Full Day', false);
 }
 
 async function submitOpenStaffShift() {
-  const select = document.getElementById('shift-kasir-select');
-  const staffName = select ? select.value : activeCashier;
-
-  // Cek apakah kasir ini sudah punya shift aktif
-  const existingShift = getStaffActiveShift(staffName);
-  if (existingShift) {
-    alert(`⚠️ Kasir "${staffName}" sudah memiliki shift yang aktif (${existingShift.jenis_shift})!\nShift hanya dapat dipilih satu kali. Untuk berganti shift, silakan tutup shift yang sedang berjalan terlebih dahulu.`);
-    openShiftModal();
-    return;
+  const nama = document.getElementById('shift-kasir-select')?.value || activeCashier;
+  if (activeShift) { openShiftModal(); return; }
+  const jenis = document.getElementById('shift-jenis-display')?.value || daftarJadwalShift()[0];
+  const s = buatShiftBaru(nama, jenis, angkaKolom('shift-modal-awal'));
+  if (!isStaffLoginEnabled) {
+    activeCashier = nama;
+    localStorage.setItem('kasir_active_cashier', activeCashier);
   }
-
-  const modalAwalInput = document.getElementById('shift-modal-awal')?.value?.replace(/\./g, "") || "0";
-  const modalAwal = parseFloat(modalAwalInput) || 0;
-
-  // Baca jadwal shift langsung dari input (bisa diubah manual oleh pengguna)
-  const shiftDisplay = document.getElementById('shift-jenis-display');
-  const staff = staffAccounts.find(s => s.name === staffName);
-  const shiftType = (shiftDisplay && shiftDisplay.value.trim()) 
-    ? shiftDisplay.value.trim() 
-    : (staff ? (staff.assignedShift || 'Shift Pagi (07:00 - 15:00)') : 'Shift Pagi (07:00 - 15:00)');
-
-  const newShiftSession = {
-    id_shift: 'SH-' + Date.now().toString().slice(-8),
-    nama_kasir: staffName,
-    jenis_shift: shiftType,
-    waktu_buka: new Date().toISOString(),
-    modal_awal: modalAwal,
-    status: 'aktif'
-  };
-
-  // Update data karyawan
-  if (staff) {
-    staff.shiftStatus = 'aktif';
-    staff.shiftData = newShiftSession;
-    // Update juga assignedShift jika karyawan ingin memakai jam shift baru ini seterusnya
-    staff.assignedShift = shiftType;
-    localStorage.setItem('kasir_staff_accounts', JSON.stringify(staffAccounts));
-  }
-
-  // Set legacy activeShift juga agar kompatibel dengan modul lain tanpa konflik DB
-  activeShift = newShiftSession;
-  localStorage.setItem('kasir_active_shift', JSON.stringify(activeShift));
-  
-  activeCashier = staffName;
-  localStorage.setItem('kasir_active_cashier', activeCashier);
-
   updateShiftStatusUI();
   renderCashierSettingsList();
   closeShiftModal();
-  alert(`✅ Shift "${shiftType}" berhasil dimulai untuk ${staffName}. Modal awal: Rp ${formatRupiah(modalAwal)}.`);
+  alert(`✅ Shift ${nama} dimulai (${jenis}).\nModal awal: Rp ${formatRupiah(s.modal_awal)}` + (s.selisih_serah_terima ? `\n\n⚠️ Berbeda dengan sisa laci dari ${s.titipan_dari}: ${teksSelisih(s.selisih_serah_terima)}. Perbedaan ini dicatat di riwayat shift.` : ''));
 }
 
-async function submitCloseStaffShift(staffName, totalUangMasuk, estimasiLaci, kasMasukLaci = 0, kasKeluarLaci = 0, txCount = 0) {
-  const fisikInput = document.getElementById('shift-uang-fisik')?.value?.replace(/\./g, "");
-  if (!fisikInput) {
-    alert("Harap masukkan hitungan fisik uang laci!");
+let sedangTutupShift = false;
+async function submitCloseStaffShift() {
+  if (!activeShift || sedangTutupShift) return;
+  if (!document.getElementById('shift-uang-fisik')?.value) {
+    alert("⚠️ Isi dulu hitungan uang di laci!");
     return;
   }
-  
-  const uangFisik = parseFloat(fisikInput) || 0;
-  const selisih = uangFisik - estimasiLaci;
-  
-  const staff = staffAccounts.find(s => s.name === staffName);
-  const shiftData = (staff && staff.shiftData) ? staff.shiftData : (activeShift || {});
-
-  const closedShift = {
-    ...shiftData,
-    id_shift: shiftData.id_shift || ('SH-' + Date.now().toString().slice(-8)),
-    nama_kasir: staffName,
-    jenis_shift: shiftData.jenis_shift || (staff ? staff.assignedShift : 'Shift Reguler'),
-    waktu_tutup: new Date().toISOString(),
-    total_uang_masuk: totalUangMasuk,
-    total_transaksi: txCount,
-    kas_masuk_laci: kasMasukLaci,
-    kas_keluar_laci: kasKeluarLaci,
-    estimasi_laci: estimasiLaci,
-    uang_fisik: uangFisik,
-    selisih: selisih,
-    status: 'ditutup'
-  };
-  
-  // Simpan ke riwayat shift lokal
-  shifts.push(closedShift);
-  localStorage.setItem('kasir_shifts', JSON.stringify(shifts));
-
-  // Sinkronkan ke Firebase RTDB agar Owner bisa memantau tutup shift dari jarak jauh
-  if (firebaseDb && typeof getStorePath === 'function') {
-    firebaseDb.ref(getStorePath('shifts/' + closedShift.id_shift)).set(closedShift).catch(err => {
-      console.warn('⚠️ Gagal sinkronisasi data tutup shift ke cloud:', err.message);
-    });
+  const fisik = angkaKolom('shift-uang-fisik'), setor = angkaKolom('shift-uang-setor');
+  if (setor > fisik) {
+    alert(`⚠️ Uang yang diserahkan (Rp ${formatRupiah(setor)}) melebihi uang di laci (Rp ${formatRupiah(fisik)}).`);
+    return;
   }
+  sedangTutupShift = true;
+  try {
+    const h = hitungKasShift(activeShift); // dihitung ulang saat disimpan
+    const selisih = fisik - h.estimasi;
+    const penerima = (document.getElementById('shift-penerima')?.value || '').trim();
+    if (!(await showAppConfirm(`Tutup shift ${activeShift.nama_kasir}?\n\nSeharusnya: Rp ${formatRupiah(h.estimasi)}\nUang di laci: Rp ${formatRupiah(fisik)}\nSelisih: ${teksSelisih(selisih)}\n\nDiserahkan: Rp ${formatRupiah(setor)}${penerima ? ' ke ' + penerima : ''}\nSisa di laci: Rp ${formatRupiah(fisik - setor)}`, { title: 'Tutup Shift', confirmText: 'Ya, Tutup Shift' }))) return;
 
-  // Reset shift status pada akun karyawan
-  if (staff) {
-    staff.shiftStatus = 'off';
-    staff.shiftData = null;
-    localStorage.setItem('kasir_staff_accounts', JSON.stringify(staffAccounts));
-  }
+    const tutup = {
+      ...activeShift,
+      waktu_tutup: new Date().toISOString(),
+      total_transaksi: h.transaksi,
+      total_omzet: h.omzet,
+      total_non_tunai: h.nonTunai,
+      total_uang_masuk: h.masuk,
+      kas_masuk_laci: h.kasMasuk,
+      kas_keluar_laci: h.kasKeluar,
+      bayar_sales: h.bayarSales,
+      estimasi_laci: h.estimasi,
+      uang_fisik: fisik,
+      selisih,
+      uang_diserahkan: setor,
+      penerima_uang: penerima,
+      sisa_laci: fisik - setor,
+      ditutup_oleh: activeCashier || activeShift.nama_kasir,
+      status: 'ditutup'
+    };
+    activeShift = null;
+    localStorage.removeItem('kasir_active_shift');
+    simpanShift(tutup);
+    updateShiftStatusUI();
+    renderCashierSettingsList();
+    closeShiftModal();
 
-  activeShift = null;
-  localStorage.removeItem('kasir_active_shift');
-  
-  updateShiftStatusUI();
-  renderCashierSettingsList();
-  closeShiftModal();
-  
-  let msg = `Shift untuk ${staffName} berhasil ditutup.\nSelisih uang: Rp ${formatRupiah(selisih)}\n`;
-  if (selisih < 0) msg += "(Minus / Uang Kurang)";
-  else if (selisih > 0) msg += "(Lebih)";
-  else msg += "(Uang Pas)";
-  
-  if ((await showAppConfirm(`${msg}\n\nApakah Anda ingin mengirimkan rekap tutup shift ini ke WhatsApp Toko / Owner?`))) {
-    shareShiftReportToWhatsApp(closedShift);
-  } else {
-    alert(msg);
+    if (await showAppConfirm(`✅ Shift ${tutup.nama_kasir} sudah ditutup.\nSelisih: ${teksSelisih(selisih)}\n\nKirim rekapnya ke WhatsApp Toko / Owner?`, { title: 'Shift Ditutup', confirmText: 'Kirim ke WhatsApp', isDanger: false })) {
+      await shareShiftReportToWhatsApp(tutup);
+    }
+    // Serah terima: kasir berikutnya langsung masuk dengan PIN-nya sendiri
+    if (isStaffLoginEnabled && currentUserRole === 'staff') keluarAkun();
+  } finally {
+    sedangTutupShift = false;
   }
 }
 
@@ -20228,9 +21024,52 @@ function closeShiftModal() {
   if (modal) { modal.classList.remove('active'); modal.style.display = 'none'; }
 }
 
+// ─── RIWAYAT SHIFT, JAM KERJA & SERAH TERIMA UANG ───
+const jamKerjaShift = s => Math.max(0, ((s.waktu_tutup ? new Date(s.waktu_tutup) : new Date()) - new Date(s.waktu_buka)) / 60000) || 0;
+const teksJam = menit => `${Math.floor(menit / 60)} jam ${Math.round(menit % 60)} mnt`;
+
+function openRiwayatShift(bulan) {
+  const modal = document.getElementById('shift-modal');
+  const body = document.getElementById('shift-modal-body');
+  const title = document.getElementById('shift-modal-title');
+  if (!modal || !body || !title) return;
+  const bulanIni = getLocalISODate(new Date()).slice(0, 7);
+  bulan = /^\d{4}-\d{2}$/.test(bulan || '') ? bulan : bulanIni;
+  const kasirLogin = isStaffLoginEnabled && currentUserRole !== 'owner';
+  const daftar = shifts.filter(s => s && s.waktu_buka && getLocalISODate(new Date(s.waktu_buka)).slice(0, 7) === bulan && (!kasirLogin || s.nama_kasir === activeCashier)).sort((a, b) => b.waktu_buka.localeCompare(a.waktu_buka));
+  const rekap = {};
+  daftar.forEach(s => {
+    if (s.status !== 'ditutup') return;
+    const r = rekap[s.nama_kasir] = rekap[s.nama_kasir] || { n: 0, menit: 0, selisih: 0, setor: 0 };
+    r.n++; r.menit += jamKerjaShift(s); r.selisih += Number(s.selisih) || 0; r.setor += Number(s.uang_diserahkan) || 0;
+  });
+  const waktu = t => new Date(t).toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const warna = v => v < 0 ? '#dc2626' : v > 0 ? '#d97706' : '#16a34a';
+  const br = (a, b, c) => `<div style="display: flex; justify-content: space-between; gap: 1rem;"><span style="color: var(--text-muted);">${a}</span><strong${c ? ` style="color: ${c};"` : ''}>${b}</strong></div>`;
+  title.textContent = 'Riwayat Shift & Serah Terima';
+  body.innerHTML = `
+    <div style="display: flex; flex-direction: column; gap: 0.75rem;">
+      <input type="month" value="${bulan}" max="${bulanIni}" onchange="openRiwayatShift(this.value)" class="form-control" style="padding: 0.5rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-surface-elevated); color: var(--text-main);">
+      ${Object.keys(rekap).length ? `<div style="background: var(--bg-surface-elevated); border: 1px solid var(--border-color); border-radius: 10px; padding: 0.75rem; font-size: 0.82rem;">
+        <div style="font-weight: 700; margin-bottom: 0.35rem;">Rekap Bulan Ini</div>
+        ${Object.entries(rekap).map(([n, r]) => `<div style="padding: 0.3rem 0; border-top: 1px solid var(--border-color);"><strong>${escapeHtml(n)}</strong><br><span style="color: var(--text-muted);">${r.n} shift • ${teksJam(r.menit)} kerja • diserahkan Rp ${formatRupiah(r.setor)} • </span><span style="color: ${warna(r.selisih)}; font-weight: 700;">${teksSelisih(r.selisih)}</span></div>`).join('')}
+      </div>` : ''}
+      ${daftar.length ? daftar.map(s => `<div class="kartu-riwayat-shift" style="border: 1px solid var(--border-color); border-radius: 10px; padding: 0.75rem; font-size: 0.82rem; display: flex; flex-direction: column; gap: 0.2rem;">
+        <div style="display: flex; justify-content: space-between; gap: 0.5rem; font-size: 0.9rem;"><strong>${escapeHtml(s.nama_kasir || '-')}</strong><span style="font-weight: 700; color: ${s.status === 'ditutup' ? warna(Number(s.selisih) || 0) : '#16a34a'};">${s.status === 'ditutup' ? teksSelisih(Number(s.selisih) || 0) : 'Sedang berjalan'}</span></div>
+        <div style="color: var(--text-muted);">${waktu(s.waktu_buka)} – ${s.waktu_tutup ? waktu(s.waktu_tutup) : 'sekarang'} (${teksJam(jamKerjaShift(s))})${s.terminal && isMultiPosEnabled ? ' • ' + escapeHtml(s.terminal) : ''}</div>
+        ${br('Modal awal', 'Rp ' + formatRupiah(s.modal_awal || 0))}
+        ${s.selisih_serah_terima ? br(`Beda dengan sisa laci ${escapeHtml(s.titipan_dari || '')}`, teksSelisih(s.selisih_serah_terima), warna(s.selisih_serah_terima)) : ''}
+        ${s.status === 'ditutup' ? br('Seharusnya di laci', 'Rp ' + formatRupiah(s.estimasi_laci || 0)) + br('Uang dihitung', 'Rp ' + formatRupiah(s.uang_fisik || 0)) + (s.sisa_laci !== undefined ? br('Diserahkan' + (s.penerima_uang ? ' ke ' + escapeHtml(s.penerima_uang) : ''), 'Rp ' + formatRupiah(s.uang_diserahkan || 0)) + br('Sisa di laci', 'Rp ' + formatRupiah(s.sisa_laci)) : '') : ''}
+        ${s.status === 'ditutup' ? `<button type="button" class="btn btn-secondary btn-sm" style="align-self: flex-end; margin-top: 0.25rem;" onclick="shareShiftReportToWhatsApp(shifts.find(x => x.id_shift === '${escapeJsAttr(s.id_shift)}'))">Kirim WhatsApp</button>` : ''}
+      </div>`).join('') : '<div style="text-align: center; color: var(--text-muted); padding: 1.5rem;">Belum ada shift di bulan ini.</div>'}
+    </div>`;
+  modal.style.display = 'flex';
+  modal.classList.add('active');
+}
+
 async function shareShiftReportToWhatsApp(shift) {
   if (!shift) return;
-  const storeName = (receiptSettings && receiptSettings.name) ? receiptSettings.name : 'Toko Sahil';
+  const storeName = (receiptSettings && receiptSettings.name) ? receiptSettings.name : 'Toko';
   let ownerPhone = (receiptSettings && receiptSettings.phone) ? receiptSettings.phone.replace(/[^0-9]/g, '') : '';
   if (!ownerPhone) {
     const input = await showAppPrompt("Masukkan nomor WhatsApp Owner / Toko:", "", { title: "Nomor WhatsApp Owner", placeholder: "08123456789" });
@@ -20239,39 +21078,27 @@ async function shareShiftReportToWhatsApp(shift) {
   }
   if (ownerPhone.startsWith('0')) ownerPhone = '62' + ownerPhone.slice(1);
 
-  const tBuka = shift.waktu_buka ? new Date(shift.waktu_buka).toLocaleString('id-ID') : '-';
-  const tTutup = shift.waktu_tutup ? new Date(shift.waktu_tutup).toLocaleString('id-ID') : new Date().toLocaleString('id-ID');
+  const rp = v => `Rp ${formatRupiah(v || 0)}`;
+  const jam = t => t ? new Date(t).toLocaleString('id-ID') : '-';
+  const garis = '--------------------------------';
+  const text = [
+    '*📋 LAPORAN TUTUP SHIFT KASIR*', `*${storeName.toUpperCase()}*`, garis,
+    `👤 Kasir: *${shift.nama_kasir || '-'}*`,
+    `🖥️ Komputer: *${shift.terminal || 'Kasir 1'}*`,
+    `🏷️ Jadwal: *${shift.jenis_shift || 'Reguler'}*`,
+    `🕒 Buka : ${jam(shift.waktu_buka)}`, `🕒 Tutup: ${jam(shift.waktu_tutup)}`, `⏱️ Lama kerja: ${teksJam(jamKerjaShift(shift))}`, garis,
+    `💵 Modal Awal: *${rp(shift.modal_awal)}*`,
+    shift.selisih_serah_terima ? `⚠️ Beda dengan sisa laci ${shift.titipan_dari || ''}: *${teksSelisih(shift.selisih_serah_terima)}*` : null,
+    `🛒 Uang Tunai Masuk: *${rp(shift.total_uang_masuk)}*`,
+    shift.kas_masuk_laci > 0 ? `📥 Kas Masuk: *${rp(shift.kas_masuk_laci)}*` : null,
+    shift.kas_keluar_laci > 0 ? `📤 Biaya/Kas Keluar: *${rp(shift.kas_keluar_laci)}*` : null,
+    shift.bayar_sales > 0 ? `🚚 Bayar Nota Sales: *${rp(shift.bayar_sales)}*` : null, garis,
+    `📊 Seharusnya di Laci: *${rp(shift.estimasi_laci)}*`, `💰 Uang Dihitung: *${rp(shift.uang_fisik)}*`, `⚖️ Selisih: *${teksSelisih(Number(shift.selisih) || 0)}*`,
+    shift.sisa_laci !== undefined ? `${garis}\n🤝 Diserahkan${shift.penerima_uang ? ' ke ' + shift.penerima_uang : ''}: *${rp(shift.uang_diserahkan)}*\n🗄️ Sisa di Laci: *${rp(shift.sisa_laci)}*` : null, garis,
+    '_Laporan otomatis dari Aplikasi Kasir._'
+  ].filter(x => x !== null).join('\n');
 
-  let statusSelisih = "Uang Pas (Cocok)";
-  if (shift.selisih < 0) statusSelisih = `Kurang Rp ${formatRupiah(Math.abs(shift.selisih))}`;
-  else if (shift.selisih > 0) statusSelisih = `Lebih Rp ${formatRupiah(shift.selisih)}`;
-
-  let text = `*📋 LAPORAN TUTUP SHIFT KASIR*\n`;
-  text += `*${storeName.toUpperCase()}*\n`;
-  text += `--------------------------------\n`;
-  text += `👤 Kasir: *${shift.nama_kasir || '-'}*\n`;
-  text += `🖥️ Komputer / POS: *${shift.terminal || posTerminalName || 'Kasir 1'}*\n`;
-  text += `🏷️ Jadwal Shift: *${shift.jenis_shift || 'Reguler'}*\n`;
-  text += `🕒 Buka : ${tBuka}\n`;
-  text += `🕒 Tutup: ${tTutup}\n`;
-  text += `--------------------------------\n`;
-  text += `💵 Modal Awal Laci: *Rp ${formatRupiah(shift.modal_awal || 0)}*\n`;
-  text += `🛒 Total Penjualan Tunai: *Rp ${formatRupiah(shift.total_uang_masuk || 0)}*\n`;
-  if (shift.kas_masuk_laci > 0) {
-    text += `📥 Kas Masuk Tambahan: *Rp ${formatRupiah(shift.kas_masuk_laci)}*\n`;
-  }
-  if (shift.kas_keluar_laci > 0) {
-    text += `📤 Pengeluaran/Biaya Laci: *Rp ${formatRupiah(shift.kas_keluar_laci)}*\n`;
-  }
-  text += `--------------------------------\n`;
-  text += `📊 Estimasi Laci Sistem: *Rp ${formatRupiah(shift.estimasi_laci || 0)}*\n`;
-  text += `💰 Uang Fisik Terhitung: *Rp ${formatRupiah(shift.uang_fisik || 0)}*\n`;
-  text += `⚖️ Status Selisih: *${statusSelisih}*\n`;
-  text += `--------------------------------\n`;
-  text += `_Laporan otomatis dikirim dari Aplikasi Kasir._`;
-
-  const waUrl = `https://api.whatsapp.com/send?phone=${ownerPhone}&text=${encodeURIComponent(text)}`;
-  window.open(waUrl, '_blank');
+  window.open(`https://api.whatsapp.com/send?phone=${ownerPhone}&text=${encodeURIComponent(text)}`, '_blank');
 }
 
 function formatRupiahInput(input) {
@@ -21446,6 +22273,7 @@ function executePrintBulkIdCards() {
       <title>Cetak Massal ID Card Anggota (${selectedCustomers.length} Kartu)</title>
       <script src="lib/JsBarcode.all.min.js"><\/script>
       <style>
+        @page { size: portrait; margin: 10mm; }
         body {
           font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
           background: #f1f5f9;
@@ -22047,7 +22875,7 @@ function toggleCustomVoucherExpiryInput(type) {
     if (input && !input.value) {
       const tomorrow = new Date();
       tomorrow.setDate(tomorrow.getDate() + 30);
-      input.value = tomorrow.toISOString().split('T')[0];
+      input.value = getLocalISODate(tomorrow).slice(0, 10);
     }
   } else {
     container.style.display = 'none';
@@ -22244,7 +23072,7 @@ function saveCustomVoucher(event) {
     id: 'VCH-' + Date.now(),
     namaVoucher,
     kategori,
-    tanggalMulai: getLocalISODate(),
+    tanggalMulai: getLocalISODate().slice(0, 10),
     tipeKadaluarsa: expiryType,
     tanggalKadaluarsa: expiryDate,
     allocations
@@ -22787,7 +23615,8 @@ async function submitSavingsTransaction(event) {
       savingsType: type,
       sumberDana: 'laci_kasir',
       keterangan: `${isSetor ? 'Setor' : 'Tarik'} Tabungan Anggota [${c.kode_anggota || c.id}] ${c.nama}${notes ? ' - ' + notes : ''}`,
-      staff: activeCashier || 'Kasir'
+      staff: activeCashier || 'Kasir',
+      id_shift: idShiftKini()
     };
     if (!Array.isArray(expenses)) expenses = [];
     expenses.unshift(savingsExpense);
@@ -22849,25 +23678,14 @@ async function adminResetCustomerPin(customerId) {
     return;
   }
 
-  // Verifikasi otorisasi kasir / admin
-  const adminPass = await showAppPrompt(`Masukkan PIN/Password Kasir aktif (${activeCashier || 'Admin'}) untuk mereset PIN anggota "${c.nama}":`, "", { title: "Verifikasi Keamanan Kasir", inputType: "password" });
+  // Siapa pun yang tahu PIN anggota bisa menarik tabungannya, jadi hanya Owner yang boleh meresetnya
+  if (pinTerkunci()) return;
+  const adminPass = await showAppPrompt(`Masukkan PIN Owner untuk mereset PIN anggota "${c.nama}":`, "", { title: "Khusus Owner", inputType: "password" });
   if (!adminPass) return;
-
-  // Cek apakah kasir cocok atau master admin (bisa kasir aktif pin/password, atau 123456/admin)
-  let authorized = false;
-  const activeUserObj = (typeof cashiers !== 'undefined' && Array.isArray(cashiers)) ? cashiers.find(u => u.name === activeCashier || u.username === activeCashier) : null;
-  if (activeUserObj) {
-    if (activeUserObj.pin === adminPass || activeUserObj.password === adminPass) authorized = true;
-  }
-  if (!authorized) {
-    // Cek password master default admin/shift
-    if (adminPass === '123456' || adminPass === 'admin' || adminPass === '888888') {
-      authorized = true;
-    }
-  }
-
-  if (!authorized) {
-    alert("⛔ Otorisasi Gagal! PIN Kasir/Admin salah. Reset PIN dibatalkan.");
+  const benar = String(adminPass).trim() === String(ownerPin || '1234');
+  catatPin(benar);
+  if (!benar) {
+    alert("⛔ PIN Owner salah. Reset PIN dibatalkan.");
     return;
   }
 
@@ -23508,6 +24326,12 @@ function checkAndNotifyPendingDebtApplications(isLiveUpdate = false) {
 
 // Listener storage antar-tab: mendeteksi pengajuan baru yang dikirim dari tab portal.html secara instan
 window.addEventListener('storage', (e) => {
+  // Antrean dan shift ikut berubah kalau diubah dari tab kasir lain
+  if (e.key === 'kasir_held_carts') { reloadHeldCartsFromStorage(); updateHeldCartsUI(); return; }
+  if (e.key === 'kasir_active_shift') {
+    try { activeShift = e.newValue ? JSON.parse(e.newValue) : null; updateShiftStatusUI(); } catch (err) {}
+    return;
+  }
   if (e.key === 'kasir_customers') {
     try {
       const parsed = JSON.parse(e.newValue || '[]');
@@ -23773,7 +24597,8 @@ function confirmApproveApplication() {
       customerId: cust.id,
       sumberDana: sumberDana,
       keterangan: `Pencairan Klaim Poin Anggota [${cust.kode_anggota || cust.id}] ${cust.nama} - ${formatRupiah(claimPoints)} Poin via ${sumberDanaLabel}`,
-      staff: activeCashier || 'Admin'
+      staff: activeCashier || 'Admin',
+      id_shift: idShiftKini()
     };
 
     if (!Array.isArray(expenses)) expenses = [];
@@ -23830,6 +24655,7 @@ function confirmApproveApplication() {
       keterangan_manual: app.alasan || 'Pengajuan Mandiri Anggota',
       sumber_dana: sumberDana,
       is_manual_debt: true,
+      id_shift: idShiftKini(),
       riwayat_pelunasan: []
     };
 
@@ -23849,7 +24675,8 @@ function confirmApproveApplication() {
       customerId: cust.id,
       sumberDana: sumberDana,
       keterangan: `Pencairan Pinjaman Mandiri [${cust.kode_anggota || cust.id}] ${cust.nama} - Rp ${formatRupiah(app.nominal)} via ${sumberDanaLabel}`,
-      staff: activeCashier || 'Admin'
+      staff: activeCashier || 'Admin',
+      id_shift: idShiftKini()
     };
 
     if (!Array.isArray(expenses)) expenses = [];
@@ -24300,7 +25127,26 @@ function renderCustomerCustomVouchersInPaymentModal(customer) {
   updateSelectedVouchersCountLabel();
 }
 
-function applySelectedCustomer(customer) {
+function applySelectedCustomer(customer) { return hitungTanpaTransaksiLama(() => applySelectedCustomerInti(customer)); }
+// Dua anggota bisa bernama sama: yang dipakai adalah yang dipilih dari daftar, bukan yang pertama ketemu namanya
+let anggotaDipilihId = null;
+function anggotaSenama(nama) {
+  const n = String(nama || '').trim().toLowerCase();
+  return n ? customers.filter(c => c && c.nama && c.nama.trim().toLowerCase() === n) : [];
+}
+function anggotaKasir(nama) {
+  const sama = anggotaSenama(nama);
+  return sama.find(c => c.id === anggotaDipilihId) || sama[0];
+}
+// Anggota pemilik transaksi: nomor anggota lebih dulu, nama hanya untuk catatan lama tanpa nomor
+function anggotaTransaksi(tx) {
+  if (!tx) return undefined;
+  const id = tx.id_pelanggan || tx.customerId;
+  return (id && customers.find(c => c && (c.id === id || c.kode_anggota === id))) || anggotaSenama(tx.nama_pelanggan)[0];
+}
+
+function applySelectedCustomerInti(customer) {
+  anggotaDipilihId = customer ? customer.id : null;
   const input = document.getElementById('customer-name-input');
   if (input) {
     if (customer) {
@@ -24440,6 +25286,7 @@ function toggleEnableVoucherPayment(checked) {
 }
 
 function clearSelectedCustomer() {
+  anggotaDipilihId = null;
   const input = document.getElementById('customer-name-input');
   if (input) {
     input.value = '';
@@ -24498,7 +25345,7 @@ function stepVoucherRedeem(delta) {
 
 function useMaxVouchersForPayment() {
   const customerName = document.getElementById('customer-name-input')?.value.trim();
-  const customer = customers.find(c => c.nama === customerName);
+  const customer = anggotaKasir(customerName);
   if (!customer) {
     alert("Pilih pelanggan terlebih dahulu!");
     return;
@@ -24543,7 +25390,7 @@ function resetRedeemVouchers() {
 
 function useMaxPointsForPayment() {
   const customerName = document.getElementById('customer-name-input')?.value.trim();
-  const customer = customers.find(c => c.nama && c.nama.toLowerCase() === (customerName || '').toLowerCase());
+  const customer = anggotaKasir(customerName);
   if (!customer || !customer.poin || customer.poin <= 0) {
     alert("Pelanggan ini belum memiliki saldo poin.");
     return;
@@ -24585,8 +25432,7 @@ function resetRedeemPoints() {
 
 function onCustomerSelectChange() {
   const name = document.getElementById('customer-name-input').value.trim();
-  const customer = customers.find(c => c.nama && c.nama.toLowerCase() === name.toLowerCase());
-  applySelectedCustomer(customer);
+  applySelectedCustomer(anggotaKasir(name));
 }
 
 function saveLoyaltySettings() {
@@ -24621,6 +25467,29 @@ function newHeldCartId() {
   return 'HOLD-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
 }
 
+// Pindahkan isi keranjang ke daftar antrean (termasuk tanda jika keranjang itu sedang mengedit transaksi)
+function pushHeldCart(label) {
+  const currentCustName = (document.getElementById('customer-name-input')?.value || '').trim();
+  reloadHeldCartsFromStorage();
+  heldCarts.push({
+    id: newHeldCartId(),
+    name: label || (currentCustName ? `Antrean: ${currentCustName}` : `Antrean ${heldCarts.length + 1}`),
+    customerName: currentCustName,
+    customerId: (anggotaKasir(currentCustName) || {}).id || null,
+    time: new Date().toISOString(),
+    items: [...cart],
+    ...(editKasir ? { edit: editKasir } : {})
+  });
+  saveHeldCarts();
+  editKasir = null;
+  cart = [];
+  const disc = document.getElementById('discount-input');
+  if (disc) disc.value = 0;
+  renderCart();
+  if (typeof clearSelectedCustomer === 'function') clearSelectedCustomer();
+  updateHeldCartsUI();
+}
+
 async function holdCurrentCart() {
   if (cart.length === 0) {
     alert('Keranjang saat ini kosong, tidak ada yang perlu dijeda.');
@@ -24628,28 +25497,11 @@ async function holdCurrentCart() {
   }
   
   const currentCustName = (document.getElementById('customer-name-input')?.value || '').trim();
-  const defaultLabel = currentCustName ? `Antrean: ${currentCustName}` : `Antrean ${heldCarts.length + 1}`;
+  const defaultLabel = editKasir ? `Edit ${editKasir.id}` : currentCustName ? `Antrean: ${currentCustName}` : `Antrean ${heldCarts.length + 1}`;
   const customerName = await showAppPrompt('Masukkan nama pelanggan atau catatan untuk antrean ini (Opsional):', defaultLabel, { title: 'Simpan Antrean Belanja', placeholder: 'Misal: Meja 5 / Pelanggan Pak Budi' });
   if (customerName === null) return; // Batal
   
-  reloadHeldCartsFromStorage();
-  const heldItem = {
-    id: newHeldCartId(),
-    name: customerName || defaultLabel,
-    customerName: currentCustName,
-    time: new Date().toISOString(),
-    items: [...cart]
-  };
-  
-  heldCarts.push(heldItem);
-  saveHeldCarts();
-  
-  cart = [];
-  renderCart();
-  if (typeof clearSelectedCustomer === 'function') {
-    clearSelectedCustomer();
-  }
-  updateHeldCartsUI();
+  pushHeldCart(customerName || defaultLabel);
   focusSearchInput();
   alert('Keranjang berhasil dijeda dan masuk ke daftar antrean.');
   focusSearchInput();
@@ -24753,12 +25605,15 @@ async function restoreHeldCart(ref) {
   }
   const h = heldCarts[index];
   cart = [...(h.items || [])];
+  editKasir = h.edit && h.edit.id ? h.edit : null;
+  const heldDisc = document.getElementById('discount-input');
+  if (heldDisc) heldDisc.value = editKasir ? editKasir.diskonInput : 0;
   heldCarts.splice(index, 1);
   saveHeldCarts();
   
   // Pulihkan data pelanggan jika ada
   if (h.customerName) {
-    const cust = customers.find(c => c.nama.trim().toLowerCase() === h.customerName.trim().toLowerCase());
+    const cust = customers.find(c => c.id === h.customerId) || anggotaSenama(h.customerName)[0];
     if (cust && typeof selectCustomerFromDropdown === 'function') {
       selectCustomerFromDropdown(cust.id);
     } else {
@@ -24888,7 +25743,7 @@ function saveSalesLocally() {
   localStorage.setItem('kasir_sales_list', JSON.stringify(salesList));
   if (firebaseDb && typeof getStorePath === 'function') {
     try {
-      firebaseDb.ref(getStorePath('salesList')).set(salesList).then(() => {
+      firebaseDb.ref(getStorePath('salesList')).set(JSON.parse(JSON.stringify(salesList))).then(() => {
         if (typeof updateSyncStatus === 'function') updateSyncStatus('online', 'Database Terhubung');
       }).catch(err => {
         console.warn('Gagal sync salesList ke Firebase:', err);
@@ -24903,7 +25758,7 @@ function saveSalesDeliveriesLocally() {
   localStorage.setItem('kasir_sales_deliveries', JSON.stringify(salesDeliveries));
   if (firebaseDb && typeof getStorePath === 'function') {
     try {
-      firebaseDb.ref(getStorePath('salesDeliveries')).set(salesDeliveries).then(() => {
+      firebaseDb.ref(getStorePath('salesDeliveries')).set(JSON.parse(JSON.stringify(salesDeliveries))).then(() => {
         if (typeof updateSyncStatus === 'function') updateSyncStatus('online', 'Database Terhubung');
       }).catch(err => {
         console.warn('Gagal sync salesDeliveries ke Firebase:', err);
@@ -24918,7 +25773,7 @@ function saveSalesReturnsLocally() {
   localStorage.setItem('kasir_sales_returns', JSON.stringify(salesReturns));
   if (firebaseDb && typeof getStorePath === 'function') {
     try {
-      firebaseDb.ref(getStorePath('salesReturns')).set(salesReturns).then(() => {
+      firebaseDb.ref(getStorePath('salesReturns')).set(JSON.parse(JSON.stringify(salesReturns))).then(() => {
         if (typeof updateSyncStatus === 'function') updateSyncStatus('online', 'Database Terhubung');
       }).catch(err => {
         console.warn('Gagal sync salesReturns ke Firebase:', err);
@@ -25075,6 +25930,102 @@ function renderSalesTable() {
 }
 
 // 5. Modal Tambah / Edit Sales & Pemilihan Produk
+// ─── INPUT SALES MASSAL DARI EXCEL ───
+function downloadSalesExcelTemplate() {
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba muat ulang aplikasi.'); return; }
+  const c = products.filter(p => p && p.id).slice(0, 3);
+  const id = i => (c[i] ? c[i].id : `P00${i + 1}`);
+  const lembar = (isi, lebar) => { const ws = XLSX.utils.aoa_to_sheet(isi); ws['!cols'] = lebar.map(w => ({ wch: w })); return ws; };
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, lembar([
+    ['Nama Sales *', 'Perusahaan', 'No HP / WA *', 'Catatan', 'Kode Produk'],
+    ['Budi (contoh)', 'PT Roti Enak', '081234567890', 'Datang tiap Senin', `${id(0)}; ${id(1)}`],
+    ['Andi (contoh)', 'CV Snack Jaya', '085712345678', '', id(2)],
+    ['Rina (contoh)', '', '089876543210', 'Tagihan 2 minggu', '']
+  ], [24, 24, 18, 28, 34]), 'Daftar Sales');
+  XLSX.utils.book_append_sheet(wb, lembar([
+    ['CARA MENGISI'], [''],
+    ['1. Isi di lembar "Daftar Sales". Hapus baris contoh, jangan ubah judul kolomnya.'],
+    ['2. Nama Sales dan No HP / WA wajib diisi. Kolom lain boleh kosong.'],
+    ['3. Kode Produk: barang yang dibawa sales itu. Boleh diisi ID produk, barcode, atau nama persis.'],
+    ['   Lebih dari satu barang dipisah titik koma ( ; ). Daftar kodenya ada di lembar "Kode Produk".'],
+    ['4. Sales yang nama dan nomornya sudah ada tidak dibuat dobel, datanya diperbarui dan barangnya ditambahkan.'],
+    ['5. Simpan, lalu klik "Upload Excel" di halaman Sales.']
+  ], [100]), 'Petunjuk');
+  XLSX.utils.book_append_sheet(wb, lembar([['ID Produk', 'Nama Produk', 'Barcode'], ...products.filter(p => p && p.id).map(p => [String(p.id), p.nama || '', String(p.barcode || '')])], [16, 44, 20]), 'Kode Produk');
+  XLSX.writeFile(wb, 'Contoh_Format_Input_Sales.xlsx');
+}
+
+const rapikanHp = v => {
+  let t = String(v ?? '').replace(/[^\d+]/g, '');
+  if (/^8\d{7,}$/.test(t)) t = '0' + t; // Excel membuang angka 0 di depan
+  return t;
+};
+const samaHp = (a, b) => { const n = x => rapikanHp(x).replace(/\D/g, '').replace(/^62/, '0'); return !!n(a) && n(a) === n(b); };
+
+// Baca baris Excel menjadi rencana: yang baru, yang diperbarui, dan yang dilewati beserta alasannya
+function rencanaImporSales(rows) {
+  const kunci = s => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+  const kepala = rows.findIndex(r => Array.isArray(r) && r.some(x => /^nama(sales)?$/.test(kunci(x))));
+  if (kepala < 0) return { galat: 'Kolom "Nama Sales" tidak ditemukan. Pakai file dari tombol "Contoh Excel".' };
+  const cari = pola => rows[kepala].findIndex(x => pola.test(kunci(x)));
+  const k = { nama: cari(/^nama(sales)?$/), pt: cari(/^(perusahaan|supplier|distributor|pt)/), hp: cari(/(hp|wa|whatsapp|telepon|telp)/), cat: cari(/^(catatan|keterangan)/), prod: cari(/(kodeproduk|produk|barang)/) };
+  const petaProduk = new Map();
+  products.forEach(p => { if (p) [p.nama, p.barcode, p.id].forEach(x => { if (x) petaProduk.set(String(x).trim().toLowerCase(), p.id); }); });
+  const hasil = { baru: [], ubah: [], lewat: [], takDikenal: new Set() };
+  rows.slice(kepala + 1).forEach((r, i) => {
+    const ambil = n => (n >= 0 && r[n] !== undefined && r[n] !== null ? String(r[n]).trim() : '');
+    const no = kepala + i + 2;
+    const nama = ambil(k.nama), hp = rapikanHp(ambil(k.hp));
+    if (!nama && !hp) return;
+    if (/\(contoh\)/i.test(nama)) return;
+    if (!nama) { hasil.lewat.push(`Baris ${no}: nama kosong`); return; }
+    if (hp.replace(/\D/g, '').length < 8) { hasil.lewat.push(`Baris ${no} (${nama}): nomor HP kosong atau tidak lengkap`); return; }
+    const productIds = [];
+    ambil(k.prod).split(/[;\n]/).map(x => x.trim()).filter(Boolean).forEach(x => { const id = petaProduk.get(x.toLowerCase()); if (id) { if (!productIds.includes(id)) productIds.push(id); } else hasil.takDikenal.add(x); });
+    const d = { nama, hp, perusahaan: ambil(k.pt), catatan: ambil(k.cat), productIds };
+    const cocok = s => samaHp(s.hp, hp) && String(s.nama || '').trim().toLowerCase() === nama.toLowerCase();
+    const dobel = hasil.baru.find(cocok);
+    const lama = salesList.find(cocok);
+    if (dobel) { dobel.productIds = [...new Set([...dobel.productIds, ...productIds])]; dobel.perusahaan = dobel.perusahaan || d.perusahaan; dobel.catatan = dobel.catatan || d.catatan; }
+    else if (lama) hasil.ubah.push([lama, d]);
+    else hasil.baru.push(d);
+  });
+  return hasil;
+}
+
+async function handleSalesExcelUpload(event) {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba muat ulang aplikasi.'); return; }
+  let h;
+  try {
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+    h = rencanaImporSales(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '', raw: true }));
+  } catch (err) {
+    alert('❌ File tidak bisa dibaca: ' + err.message);
+    return;
+  }
+  if (h.galat) { alert('⚠️ ' + h.galat); return; }
+  const ringkas = (a, n = 6) => a.slice(0, n).map(x => '• ' + x).join('\n') + (a.length > n ? `\n• ...dan ${a.length - n} lagi` : '');
+  const catatan = (h.lewat.length ? `\n\nDilewati ${h.lewat.length} baris:\n${ringkas(h.lewat)}` : '') + (h.takDikenal.size ? `\n\nKode produk tidak dikenal (diabaikan):\n${ringkas([...h.takDikenal])}` : '');
+  if (!h.baru.length && !h.ubah.length) { alert('⚠️ Tidak ada data sales yang bisa dimasukkan. Baris bertulisan "(contoh)" memang dilewati.' + catatan); return; }
+  if (!(await showAppConfirm(`Sales baru: ${h.baru.length}\nDiperbarui: ${h.ubah.length}${catatan}\n\nMasukkan sekarang?`, { title: 'Input Sales dari Excel', confirmText: 'Ya, Masukkan', confirmClass: 'btn btn-primary', icon: '📥', isDanger: false }))) return;
+  const kini = new Date().toISOString();
+  h.baru.forEach((d, i) => salesList.push({ id: `SLS-${Date.now()}-${i + 1}`, ...d, createdAt: kini }));
+  h.ubah.forEach(([s, d]) => {
+    if (d.perusahaan) s.perusahaan = d.perusahaan;
+    if (d.catatan) s.catatan = d.catatan;
+    s.productIds = [...new Set([...(Array.isArray(s.productIds) ? s.productIds : []), ...d.productIds])];
+    s.updatedAt = kini;
+  });
+  saveSalesLocally();
+  updateSalesDropdowns();
+  renderSalesTable();
+  alert(`✅ Selesai. ${h.baru.length} sales baru, ${h.ubah.length} diperbarui.`);
+}
+
 function openAddSalesModal() {
   const modal = document.getElementById('sales-form-modal');
   if (!modal) return;
@@ -25731,15 +26682,17 @@ function openAddSalesDeliveryModal() {
   if (delvIdInput) delvIdInput.value = '';
 
   const titleEl = document.getElementById('sales-delivery-modal-title');
-  if (titleEl) titleEl.textContent = 'Input Nota Pembelian & Kirim Barang dari Sales';
+  if (titleEl) titleEl.textContent = 'Terima Barang dari Sales';
 
+  setPpnNota(ppnTerakhir());
+  document.getElementById('nota-lain').open = !ppnTerakhir(); // nota pertama: PPN masih bawaan, jadi langsung diperlihatkan
   document.getElementById('delivery-sales-select').value = '';
   document.getElementById('delivery-invoice-no').value = 'NOTA-' + Date.now().toString().slice(-6);
   
   // Set default tanggal hari ini
-  const today = getLocalISODate();
+  const today = getLocalISODate().slice(0, 10);
   document.getElementById('delivery-date').value = today;
-  document.getElementById('delivery-discount').value = 0;
+  setDiskonNota(null);
   document.getElementById('delivery-bonus-info').value = '';
 
   // Reset input gambar nota
@@ -25751,7 +26704,7 @@ function openAddSalesDeliveryModal() {
   const payStatusSelect = document.getElementById('delivery-pay-status');
   if (payStatusSelect) payStatusSelect.value = 'Lunas';
   const paidInput = document.getElementById('delivery-paid-amount');
-  if (paidInput) paidInput.value = 0;
+  if (paidInput) paidInput.value = '';
 
   // Set default sumber dana: gunakan dana lain / kas luar toko (bukan saldo kasir)
   const fundSelect = document.getElementById('delivery-fund-source');
@@ -25768,7 +26721,7 @@ function openAddSalesDeliveryModal() {
   const defaultDue = new Date();
   defaultDue.setDate(defaultDue.getDate() + 14);
   const dueDateInput = document.getElementById('delivery-due-date');
-  if (dueDateInput) dueDateInput.value = getLocalISODate(defaultDue);
+  if (dueDateInput) dueDateInput.value = getLocalISODate(defaultDue).slice(0, 10);
 
   // Kosongkan baris barang dan buat 1 baris pertama
   const tbody = document.getElementById('delivery-items-tbody');
@@ -25795,6 +26748,28 @@ function openAddSalesDeliveryModal() {
   }
 }
 
+// PPN untuk nota baru mengikuti nota terakhir (dari sales yang sama bila sudah dipilih)
+function ppnTerakhir(salesId) {
+  const d = [...salesDeliveries].filter(x => x && x.hasPpn !== undefined && (!salesId || x.salesId === salesId)).sort((a, b) => String(b.createdAt || b.tanggal || '').localeCompare(String(a.createdAt || a.tanggal || '')))[0];
+  return d ? { hasPpn: d.hasPpn, ppnPercent: d.ppnPercent } : null;
+}
+function setDiskonNota(d) {
+  const jenis = d && d.diskonJenis === 'persen' ? 'persen' : 'rp';
+  document.getElementById('delivery-discount-type').value = jenis;
+  document.getElementById('delivery-discount').value = d ? String((jenis === 'persen' ? d.diskonIsi : formatRupiah(d.diskon || 0)) || '').replace(/^0$/, '') : '';
+  document.getElementById('delivery-discount-hpp').checked = d ? d.diskonKeHpp === true : true; // nota lama: modalnya dulu belum dikurangi diskon nota
+}
+
+// Samakan pilihan PPN di formulir dengan nota yang dibuka (nota baru: PPN 11% seperti bawaan)
+function setPpnNota(d) {
+  const chk = document.getElementById('delivery-has-ppn');
+  const persen = document.getElementById('delivery-ppn-percent');
+  const naik = d ? (d.items || []).find(i => Number(i.hargaNota) > 0 && Number(i.hargaBeli) > Number(i.hargaNota)) : null;
+  const pakai = d ? (d.hasPpn !== undefined ? !!d.hasPpn : !!naik) : true;
+  if (persen) persen.value = d && pakai ? (Number(d.ppnPercent) || (naik ? Math.round((naik.hargaBeli / naik.hargaNota - 1) * 200) / 2 : 11)) : 11;
+  if (chk) { chk.checked = pakai; if (typeof toggleDeliveryPpnMode === 'function') toggleDeliveryPpnMode(); }
+}
+
 function editSalesDelivery(deliveryId) {
   const d = salesDeliveries.find(x => x.id === deliveryId);
   if (!d) {
@@ -25807,12 +26782,12 @@ function editSalesDelivery(deliveryId) {
   if (delvIdInput) delvIdInput.value = d.id;
 
   const titleEl = document.getElementById('sales-delivery-modal-title');
-  if (titleEl) titleEl.textContent = `Edit Nota Penerimaan Barang: ${d.noNota}`;
+  if (titleEl) titleEl.textContent = `Edit Nota ${d.noNota}`;
 
   document.getElementById('delivery-sales-select').value = d.salesId || '';
   document.getElementById('delivery-invoice-no').value = d.noNota || '';
   document.getElementById('delivery-date').value = d.tanggal || '';
-  document.getElementById('delivery-discount').value = d.diskon || 0;
+  setDiskonNota(d);
   document.getElementById('delivery-bonus-info').value = d.bonus || '';
 
   const imgInput = document.getElementById('delivery-image-url');
@@ -25834,7 +26809,7 @@ function editSalesDelivery(deliveryId) {
   if (dueDateInput) dueDateInput.value = d.jatuhTempo || '';
 
   const paidInput = document.getElementById('delivery-paid-amount');
-  if (paidInput) paidInput.value = d.totalDibayar || 0;
+  if (paidInput) paidInput.value = isTempo && Number(d.totalDibayar) ? formatRupiah(d.totalDibayar) : '';
 
   const fundSelect = document.getElementById('delivery-fund-source');
   if (fundSelect) fundSelect.value = d.sumberDana || 'dana_lain';
@@ -25849,13 +26824,16 @@ function editSalesDelivery(deliveryId) {
     });
   }
 
+  setPpnNota(d);
+  document.getElementById('nota-lain').open = !!(d.diskon || d.bonus || d.imageUrl);
+
   // Isi baris barang yang datang
   const tbody = document.getElementById('delivery-items-tbody');
   if (tbody) tbody.innerHTML = '';
 
   if (d.items && d.items.length > 0) {
     d.items.forEach(item => {
-      addDeliveryItemRow(item);
+      addDeliveryItemRow({ ...item, lama: !item.caraHarga });
     });
   } else {
     addDeliveryItemRow();
@@ -25870,18 +26848,23 @@ function editSalesDelivery(deliveryId) {
   }
 }
 
-function onDeliveryPayStatusChanged() {
-  const status = document.getElementById('delivery-pay-status').value;
-  const isTempo = status === 'Tempo';
-  const dueGroup = document.getElementById('delivery-tempo-due-group');
-  const paidGroup = document.getElementById('delivery-tempo-paid-group');
-  const balanceInfo = document.getElementById('delivery-tempo-balance-info');
-
-  if (dueGroup) dueGroup.style.display = isTempo ? 'block' : 'none';
-  if (paidGroup) paidGroup.style.display = isTempo ? 'block' : 'none';
-  if (balanceInfo) balanceInfo.style.display = isTempo ? 'block' : 'none';
-
-  calculateDeliveryGrandTotal();
+function pilihBayarNota(status) {
+  document.getElementById('delivery-pay-status').value = status;
+  onDeliveryPayStatusChanged();
+}
+function onDeliveryPayStatusChanged() { calculateDeliveryGrandTotal(); }
+// Hanya tampilkan isian yang diperlukan untuk pilihan bayarnya
+function tampilkanBayarNota() {
+  const tempo = document.getElementById('delivery-pay-status').value === 'Tempo';
+  const tampil = (id, ya) => { const el = document.getElementById(id); if (el) el.style.display = ya ? 'block' : 'none'; };
+  document.getElementById('nota-bayar-lunas').classList.toggle('dipilih', !tempo);
+  document.getElementById('nota-bayar-tempo').classList.toggle('dipilih', tempo);
+  document.getElementById('nota-bayar-lunas').setAttribute('aria-pressed', String(!tempo));
+  document.getElementById('nota-bayar-tempo').setAttribute('aria-pressed', String(tempo));
+  tampil('delivery-tempo-due-group', tempo);
+  tampil('delivery-tempo-paid-group', tempo);
+  tampil('delivery-tempo-balance-info', tempo);
+  tampil('delivery-fund-source-group', !tempo || angkaTeks(document.getElementById('delivery-paid-amount').value) > 0);
 }
 
 function closeSalesDeliveryModal() {
@@ -25913,12 +26896,19 @@ function onDeliverySalesChanged() {
     }
   });
 
+  if (salesId && !document.getElementById('delivery-id')?.value) { const t = ppnTerakhir(salesId); if (t) setPpnNota(t); }
   // Muat retur yang siap dipotong dari sales ini
   renderDeliveryReturnCheckboxes(salesId);
   calculateDeliveryGrandTotal();
 }
 
 function renderDeliveryReturnCheckboxes(salesId) {
+  // Retur yang sudah dipotong di nota yang sedang diedit tetap ditampilkan (kalau tidak, potongannya hilang saat disimpan ulang)
+  const notaEdit = salesDeliveries.find(x => x.id === document.getElementById('delivery-id')?.value);
+  const sudahDiNotaIni = r => !!notaEdit && (notaEdit.deductedReturnIds || []).includes(r.id);
+  const bisaDipotong = r => r.salesId === salesId && (sudahDiNotaIni(r) || r.status === 'Potong Tagihan Nota Berikutnya' || r.status === 'Menunggu Barang Pengganti');
+  const kartuRetur = document.getElementById('delivery-return-deduction-card');
+  if (kartuRetur) kartuRetur.style.display = salesId && salesReturns.some(bisaDipotong) ? 'block' : 'none';
   const container = document.getElementById('delivery-return-checkbox-list');
   const badge = document.getElementById('delivery-pending-returns-badge');
   if (!container) return;
@@ -25930,7 +26920,7 @@ function renderDeliveryReturnCheckboxes(salesId) {
   }
 
   // Cari retur dari sales ini yang belum diselesaikan (status: Potong Tagihan Nota Berikutnya atau Menunggu Barang Pengganti)
-  const availableReturns = salesReturns.filter(r => r.salesId === salesId && (r.status === 'Potong Tagihan Nota Berikutnya' || r.status === 'Menunggu Barang Pengganti'));
+  const availableReturns = salesReturns.filter(bisaDipotong);
 
   if (availableReturns.length === 0) {
     container.innerHTML = '<div style="color: var(--text-muted); font-size: 0.8rem; padding: 0.35rem 0;">Tidak ada retur aktif untuk dipotong dari sales ini.</div>';
@@ -25957,7 +26947,7 @@ function renderDeliveryReturnCheckboxes(salesId) {
 
     row.innerHTML = `
       <div style="display: flex; align-items: center; gap: 0.5rem; flex: 1;">
-        <input type="checkbox" class="chk-delivery-return-deduct" value="${escapeHtml(r.id)}" data-amount="${itemVal}" onchange="calculateDeliveryGrandTotal()" style="transform: scale(1.15);">
+        <input type="checkbox" class="chk-delivery-return-deduct" value="${escapeHtml(r.id)}" ${sudahDiNotaIni(r) ? 'checked' : ''} data-amount="${itemVal}" onchange="calculateDeliveryGrandTotal()" style="transform: scale(1.15);">
         <div>
           <strong style="color: var(--text-main); font-size: 0.88rem;">${escapeHtml(r.productName)}</strong>
           <span style="color: #dc2626; font-weight: 700;"> (${r.qty} pcs)</span>
@@ -25972,7 +26962,24 @@ function renderDeliveryReturnCheckboxes(salesId) {
   });
 }
 
+// Pilih produk di baris nota walau produknya tidak ada di daftar (tidak terdaftar di sales itu, atau katalog lebih dari 150)
+function pilihProdukNota(selectEl, id) {
+  if (!id) return;
+  if (![...selectEl.options].some(o => o.value === String(id))) {
+    const p = products.find(x => String(x.id) === String(id));
+    const opt = document.createElement('option');
+    opt.value = String(id);
+    opt.textContent = p ? `${p.nama} (Stok: ${p.stok})` : `${id} (produk sudah dihapus)`;
+    selectEl.appendChild(opt);
+  }
+  selectEl.value = String(id);
+}
+
 function populateDeliveryProductSelect(selectEl, filterProductIds = null, selectedId = '') {
+  isiDaftarProdukNota(selectEl, filterProductIds, selectedId);
+  pilihProdukNota(selectEl, selectedId);
+}
+function isiDaftarProdukNota(selectEl, filterProductIds, selectedId) {
   selectEl.innerHTML = '<option value="">-- Pilih Produk --</option>';
 
   // Hanya tampilkan produk yang didaftarkan ke sales tersebut jika ada filter
@@ -26101,7 +27108,7 @@ function addScannedProductToDelivery(barcodeOrCode) {
     if (emptyRow) {
       const sel = emptyRow.querySelector('.delivery-item-prod-select');
       if (sel) {
-        sel.value = String(prod.id);
+        pilihProdukNota(sel, prod.id);
         onDeliveryItemSelectChanged(sel);
       }
     } else {
@@ -26109,9 +27116,7 @@ function addScannedProductToDelivery(barcodeOrCode) {
       addDeliveryItemRow({
         productId: String(prod.id),
         qty: 1,
-        hargaBeli: prod.harga_beli || 0,
-        hargaJual: prod.harga_jual || prod.harga || 0,
-        expired: prod.tanggal_kadaluarsa || ''
+        hargaJual: prod.harga_jual || prod.harga || 0
       });
     }
   }
@@ -26307,304 +27312,249 @@ function processDeliveryBarcodeManual() {
   }
 }
 
+// ─── HITUNGAN NOTA SALES (satu tempat untuk semua angka di formulir) ───
+const angkaTeks = v => { const t = String(v ?? '').trim(); if (typeof v === 'number') return v; return parseFloat(t.replace(/\./g, '').replace(',', '.')) || 0; };
+
+// "10" = 10%. "10+5" = potong 10% dulu, sisanya dipotong 5% lagi (kebiasaan nota distributor)
+function bacaDiskonPersen(teks) {
+  const bagian = String(teks || '').replace(/%/g, '').split('+').map(x => parseFloat(x.trim().replace(',', '.'))).filter(x => x > 0).map(x => Math.min(100, x));
+  return (1 - bagian.reduce((a, x) => a * (1 - x / 100), 1)) * 100;
+}
+
+function bacaBarisNota(tr) {
+  const pilih = tr.querySelector('.delivery-item-unit-type');
+  const opt = pilih && pilih.options[pilih.selectedIndex];
+  const ratio = opt ? (parseFloat(opt.dataset.ratio) || 1) : 1;
+  const qty = Number(tr.querySelector('.delivery-item-qty')?.value) || 0;
+  const harga = angkaTeks(tr.querySelector('.delivery-item-price-nota')?.value);
+  const cara = tr.querySelector('.delivery-item-cara')?.value || 'pcs';
+  const diskonTeks = (tr.querySelector('.delivery-item-disc')?.value || '').trim();
+  const persen = bacaDiskonPersen(diskonTeks);
+  const pcs = qty * ratio; // yang dibayar
+  const bonus = Math.max(0, Number(tr.querySelector('.delivery-item-bonus')?.value) || 0);
+  const kotor = cara === 'total' ? harga : harga * (cara === 'satuan' ? qty : pcs);
+  const ppn = document.getElementById('delivery-has-ppn')?.checked ? (Number(document.getElementById('delivery-ppn-percent')?.value) || 0) : 0;
+  const potongan = kotor * persen / 100;
+  let total = (kotor - potongan) * (1 + ppn / 100);
+  // Nota yang dibuat sebelum versi ini dibulatkan per pcs: dipertahankan supaya totalnya tidak bergeser saat dibuka lagi
+  if (tr.dataset.bulatPcs === '1' && pcs > 0) total = Math.round(total / pcs) * pcs;
+  return {
+    tr, qty, ratio, pcs, bonus, pcsMasuk: pcs + bonus, harga, cara, diskonTeks, persen, kotor, potongan, ppn, total: Math.round(total),
+    unitType: pilih?.value || 'pcs', unitName: opt ? (opt.dataset.name || 'Pcs') : 'Pcs',
+    productId: tr.querySelector('.delivery-item-prod-select')?.value || '',
+    hargaJual: angkaTeks(tr.querySelector('.delivery-item-price-sell')?.value),
+    expired: tr.querySelector('.delivery-item-expiry')?.value || ''
+  };
+}
+
+function hitungNota() {
+  const baris = [...document.querySelectorAll('#delivery-items-tbody tr')].map(bacaBarisNota);
+  const jumlah = baris.reduce((a, b) => a + b.total, 0);
+  const jenis = document.getElementById('delivery-discount-type')?.value || 'rp';
+  const isiDiskon = String(document.getElementById('delivery-discount')?.value || '').trim();
+  const diskon = Math.min(jumlah, Math.round(jenis === 'persen' ? jumlah * bacaDiskonPersen(isiDiskon) / 100 : angkaTeks(isiDiskon)));
+  const bagiDiskon = document.getElementById('delivery-discount-hpp')?.checked !== false;
+  baris.forEach(b => {
+    const bersih = b.total - (bagiDiskon && jumlah > 0 ? diskon * b.total / jumlah : 0);
+    b.hpp = b.pcsMasuk > 0 ? Math.round(bersih / b.pcsMasuk) : 0; // barang bonus ikut menurunkan modal per pcs
+  });
+  let retur = 0;
+  document.querySelectorAll('#delivery-return-checkbox-list .chk-delivery-return-deduct:checked').forEach(cb => { retur += Number(cb.dataset.amount) || 0; });
+  return { baris, jumlah, isiDiskon, jenis, diskon, bagiDiskon, retur, bersih: Math.max(0, jumlah - diskon - retur) };
+}
+
+function tampilkanHasilBaris(b, n) {
+  const kotak = b.tr.querySelector('.delivery-item-hasil');
+  if (!kotak) return;
+  const rp = v => 'Rp ' + formatRupiah(Math.round(v));
+  if (!b.harga || !b.qty) {
+    kotak.innerHTML = '<span style="color: var(--text-muted);">Isi jumlah dan harga, modalnya dihitung otomatis.</span>';
+    return;
+  }
+  const satuan = b.ratio > 1 ? escapeHtml(b.unitName) : 'pcs';
+  let langkah = b.cara === 'total' ? `Total ${rp(b.kotor)} untuk ${b.pcs} pcs`
+    : b.cara === 'satuan' ? `${b.qty} ${satuan} × ${rp(b.harga)} = ${rp(b.kotor)}`
+    : `${b.pcs} pcs × ${rp(b.harga)} = ${rp(b.kotor)}`;
+  if (b.potongan > 0) langkah += ` − diskon ${escapeHtml(b.diskonTeks.replace(/%/g, ''))}% (${rp(b.potongan)}) = ${rp(b.kotor - b.potongan)}`;
+  if (b.ppn > 0) langkah += ` + PPN ${String(b.ppn).replace('.', ',')}% = ${rp(b.total)}`;
+  if (b.bonus > 0) langkah += ` • bonus ${b.bonus} pcs, jadi dibagi ${b.pcsMasuk} pcs`;
+  if (n.diskon > 0 && n.bagiDiskon) langkah += ' • sudah termasuk bagian diskon nota';
+  const untung = b.hargaJual - b.hpp;
+  const laba = b.hargaJual > 0 ? `<span style="color: ${untung < 0 ? '#dc2626' : '#15803d'}; font-weight: 700;">${untung < 0 ? '⚠️ Rugi' : 'Untung'} ${rp(Math.abs(untung))}/pcs${b.hpp > 0 ? ` (${Math.round(Math.abs(untung) / b.hpp * 100)}%)` : ''}</span>` : '';
+  kotak.innerHTML = `
+    <div style="flex: 1 0 100%; color: var(--text-muted);">${langkah}</div>
+    <div>Modal: <strong class="delivery-item-hpp" style="font-size: 1.05rem; color: #0369a1;">${rp(b.hpp)}/pcs</strong></div>
+    ${laba ? `<div>Jual ${rp(b.hargaJual)} • ${laba}</div>` : '<div style="color: #b45309; font-weight: 600;">Harga jual belum diisi</div>'}
+    <div style="margin-left: auto;">Bayar: <strong class="delivery-item-subtotal" style="font-size: 1.05rem;">${rp(b.total)}</strong></div>`;
+}
+
+// Dipanggil setiap kali ada angka yang berubah di formulir nota
+function calculateDeliveryGrandTotal() {
+  const n = hitungNota();
+  n.baris.forEach(b => tampilkanHasilBaris(b, n));
+  const isi = (id, v) => { const el = document.getElementById(id); if (el) { if ('value' in el && el.tagName === 'INPUT') el.value = v; else el.textContent = v; } };
+  isi('delivery-grand-total-display', 'Rp ' + formatRupiah(n.bersih));
+  const rinci = document.getElementById('delivery-total-rincian');
+  if (rinci) rinci.textContent = n.diskon || n.retur ? `Barang Rp ${formatRupiah(n.jumlah)}${n.diskon ? ` − diskon Rp ${formatRupiah(n.diskon)}` : ''}${n.retur ? ` − retur Rp ${formatRupiah(n.retur)}` : ''}` : `${n.baris.filter(b => b.productId).length} jenis barang, ${n.baris.reduce((a, b) => a + (b.productId ? b.pcsMasuk : 0), 0)} pcs`;
+  const labelHpp = document.getElementById('delivery-discount-hpp-label');
+  if (labelHpp) labelHpp.style.display = n.diskon > 0 ? 'flex' : 'none';
+  tampilkanBayarNota();
+  const ringkas = document.getElementById('nota-lain-ringkas');
+  if (ringkas) {
+    const ppn = document.getElementById('delivery-has-ppn')?.checked;
+    const ada = [n.diskon ? `diskon Rp ${formatRupiah(n.diskon)}` : '', ppn ? `PPN ${String(document.getElementById('delivery-ppn-percent').value).replace('.', ',')}% aktif` : '', document.getElementById('delivery-image-url')?.value ? 'ada foto' : ''].filter(Boolean);
+    ringkas.textContent = ada.length ? `(${ada.join(', ')})` : '';
+  }
+  if (document.getElementById('delivery-pay-status')?.value === 'Tempo') {
+    isi('delivery-remaining-balance-display', 'Rp ' + formatRupiah(Math.max(0, n.bersih - (angkaTeks(document.getElementById('delivery-paid-amount')?.value)))));
+  }
+}
+// Tulisan jumlah & harga di cetakan nota: "2 Dus (48 pcs)", "Rp 60.000/Dus, diskon 10%"
+// Jumlah pcs yang benar-benar masuk stok: isi kemasan dan bonus ikut dihitung
+const pcsMasukNota = item => (Number(item.qty) || 0) * (Number(item.ratio) || 1) + (Number(item.bonus) || 0);
+function teksJumlahNota(item) {
+  const isi = Number(item.ratio) || 1, qty = Number(item.qty) || 0;
+  return (isi > 1 ? `${qty} ${item.unitName || 'Kemasan'} (${qty * isi} pcs)` : `${qty} pcs`) + (Number(item.bonus) > 0 ? ` + bonus ${Number(item.bonus)} pcs` : '');
+}
+function teksHargaNota(item) {
+  const cara = item.caraHarga || (item.unitType === 'split_total' ? 'total' : 'pcs');
+  return `Rp ${formatRupiah(Number(item.hargaNota) || Number(item.hargaBeli) || 0)}${cara === 'total' ? ' (borongan)' : cara === 'satuan' ? '/' + (item.unitName || 'Kemasan') : ''}${item.diskon ? `, diskon ${String(item.diskon).replace(/%/g, '')}%` : ''}`;
+}
+function calculateDeliveryRowSubtotal() { calculateDeliveryGrandTotal(); }
+
 function toggleDeliveryPpnMode() {
-  const hasPpn = document.getElementById('delivery-has-ppn')?.checked ?? false;
-  const percentInp = document.getElementById('delivery-ppn-percent');
-  if (percentInp) percentInp.disabled = !hasPpn;
-
-  const thPriceNota = document.getElementById('th-delivery-price-nota');
-  if (thPriceNota) {
-    thPriceNota.textContent = hasPpn ? 'Harga di Nota*' : 'Harga Beli*';
-  }
-
-  const thPriceBuy = document.getElementById('th-delivery-price-buy');
-  if (thPriceBuy) {
-    thPriceBuy.textContent = hasPpn ? 'Harga Beli + PPN*' : 'Harga Beli*';
-  }
-
-  // Recalculate all rows
-  document.querySelectorAll('#delivery-items-tbody tr').forEach(tr => {
-    calculateDeliveryRowSubtotal(tr.querySelector('.delivery-item-price-nota') || tr.querySelector('.delivery-item-qty'));
-  });
+  const persen = document.getElementById('delivery-ppn-percent');
+  if (persen) persen.disabled = !document.getElementById('delivery-has-ppn')?.checked;
+  calculateDeliveryGrandTotal();
 }
+function onDeliveryPpnPercentChanged() { calculateDeliveryGrandTotal(); }
 
-function onDeliveryPpnPercentChanged() {
-  document.querySelectorAll('#delivery-items-tbody tr').forEach(tr => {
-    calculateDeliveryRowSubtotal(tr.querySelector('.delivery-item-price-nota') || tr.querySelector('.delivery-item-qty'));
-  });
-}
-
-function addDeliveryItemRow(defaultData = null) {
+function addDeliveryItemRow(d = null) {
   const tbody = document.getElementById('delivery-items-tbody');
   if (!tbody) return;
-
   const tr = document.createElement('tr');
-  tr.style.borderBottom = '1px solid var(--border-color)';
-
-  const initialHargaNota = defaultData ? (defaultData.hargaNota || defaultData.hargaBeli || 0) : 0;
-  const initialHargaBeli = defaultData ? (defaultData.hargaBeli || 0) : 0;
-  const initialUnitType = defaultData ? (defaultData.unitType || 'pcs') : 'pcs';
-
+  if (d && d.lama) tr.dataset.bulatPcs = '1';
   tr.innerHTML = `
-    <td style="padding: 0.4rem;">
-      <select class="delivery-item-prod-select" required onchange="onDeliveryItemSelectChanged(this)" style="width: 100%; padding: 0.4rem 0.5rem; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.85rem; background: var(--bg-surface); color: var(--text-main);">
-        <option value="">-- Pilih Produk --</option>
-      </select>
-    </td>
-    <td style="padding: 0.4rem;">
-      <select class="delivery-item-unit-type" onchange="calculateDeliveryRowSubtotal(this)" style="width: 100%; padding: 0.4rem 0.35rem; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.82rem; background: var(--bg-surface); color: var(--text-main); font-weight: 600;">
-        <option value="pcs" data-ratio="1" ${initialUnitType === 'pcs' ? 'selected' : ''}>Satuan (Pcs)</option>
-        <option value="split_total" data-ratio="1" ${initialUnitType === 'split_total' ? 'selected' : ''}>Borongan / Total Nota (Dibagi Jumlah Pcs)</option>
-      </select>
-      <div class="delivery-item-unit-hint" style="font-size: 0.72rem; color: #1d4ed8; font-weight: 700; margin-top: 2px; display: none;"></div>
-    </td>
-    <td style="padding: 0.4rem;">
-      <input type="number" class="delivery-item-qty" required min="1" value="${defaultData ? defaultData.qty : 1}" oninput="calculateDeliveryRowSubtotal(this)" style="width: 100%; padding: 0.4rem 0.5rem; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.85rem;">
-    </td>
-    <td style="padding: 0.4rem;">
-      <input type="number" class="delivery-item-price-nota" required min="0" value="${initialHargaNota}" oninput="calculateDeliveryRowSubtotal(this)" placeholder="Di nota" title="Harga yang tertera pada faktur/nota sales" style="width: 100%; padding: 0.4rem 0.5rem; border: 1px solid #f59e0b; background: #fffdfa; border-radius: 6px; font-size: 0.85rem; font-weight: 700;">
-    </td>
-    <td style="padding: 0.4rem;">
-      <input type="number" class="delivery-item-price-buy" required min="0" value="${initialHargaBeli}" readonly title="Harga Modal Akhir (termasuk PPN)" style="width: 100%; padding: 0.4rem 0.5rem; border: 1px solid #cbd5e1; background: #f8fafc; color: #0284c7; border-radius: 6px; font-size: 0.85rem; font-weight: 800;">
-    </td>
-    <td style="padding: 0.4rem;">
-      <input type="number" class="delivery-item-price-sell" required min="0" value="${defaultData ? defaultData.hargaJual : 0}" style="width: 100%; padding: 0.4rem 0.5rem; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.85rem; font-weight: 700;">
-    </td>
-    <td style="padding: 0.4rem;">
-      <input type="date" class="delivery-item-expiry" value="${defaultData ? defaultData.expired : ''}" style="width: 100%; padding: 0.35rem 0.5rem; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.82rem;">
-    </td>
-    <td style="padding: 0.4rem; text-align: right; font-weight: 700; font-family: monospace; font-size: 0.9rem;" class="delivery-item-subtotal">
-      Rp 0
-    </td>
-    <td style="padding: 0.4rem; text-align: center;">
-      <button type="button" class="btn btn-sm btn-danger" onclick="removeDeliveryItemRow(this)" style="padding: 0.25rem 0.45rem; font-size: 0.75rem;">✕</button>
-    </td>
-  `;
-
+    <td style="padding: 0 0 0.65rem; border: none;">
+      <div class="kartu-barang-nota">
+        <div style="display: flex; gap: 0.5rem; margin-bottom: 0.6rem;">
+          <select class="delivery-item-prod-select" onchange="onDeliveryItemSelectChanged(this)" aria-label="Pilih barang"><option value="">-- Pilih Produk --</option></select>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="removeDeliveryItemRow(this)" title="Hapus barang ini" aria-label="Hapus barang ini" style="padding: 0.25rem 0.8rem; color: #dc2626;">✕</button>
+        </div>
+        <div class="nota-grid">
+          <label><span>Jumlah</span><input type="number" class="delivery-item-qty" min="0" step="any" value="${d ? Number(d.qty) || 0 : 1}" oninput="calculateDeliveryRowSubtotal(this)"></label>
+          <label><span>Satuan</span><select class="delivery-item-unit-type" onchange="onSatuanNotaBerubah(this)"><option value="pcs" data-ratio="1" data-name="Pcs">Pcs</option></select></label>
+          <label class="nota-harga"><span>Harga di nota (Rp)</span>
+            <span class="nota-gabung">
+              <input type="text" inputmode="numeric" class="delivery-item-price-nota" oninput="formatRupiahInput(this); calculateDeliveryRowSubtotal(this)" placeholder="0">
+              <select class="delivery-item-cara" onchange="calculateDeliveryRowSubtotal(this)" aria-label="Harga itu untuk"></select>
+            </span>
+          </label>
+          <label><span>Diskon %</span><input type="text" inputmode="decimal" class="delivery-item-disc" value="${escapeHtml(d && d.diskon ? String(d.diskon) : '')}" oninput="calculateDeliveryRowSubtotal(this)" placeholder="0" title="Contoh: 10, atau 10+5 untuk diskon bertingkat"></label>
+        </div>
+        <div class="delivery-item-hasil nota-hasil"></div>
+        <details class="nota-tambahan" ${d && (Number(d.bonus) > 0 || d.expired) ? 'open' : ''}>
+          <summary>Bonus gratis, harga jual, kadaluarsa</summary>
+          <div class="nota-grid">
+            <label><span>Bonus gratis (pcs)</span><input type="number" class="delivery-item-bonus" min="0" step="any" value="${d && Number(d.bonus) ? Number(d.bonus) : ''}" oninput="calculateDeliveryRowSubtotal(this)" placeholder="0" title="Barang yang sama, diberi gratis oleh sales. Stoknya ikut bertambah."></label>
+            <label><span>Harga jual/pcs</span><input type="text" inputmode="numeric" class="delivery-item-price-sell" value="${d && d.hargaJual ? formatRupiah(d.hargaJual) : ''}" oninput="formatRupiahInput(this); calculateDeliveryRowSubtotal(this)" placeholder="0"></label>
+            <label><span>Kadaluarsa</span><input type="date" class="delivery-item-expiry" value="${d && d.expired ? escapeHtml(d.expired) : ''}"></label>
+          </div>
+        </details>
+      </div>
+    </td>`;
   tbody.appendChild(tr);
-
-  // Isi opsi produk
-  const select = tr.querySelector('.delivery-item-prod-select');
-  const salesId = document.getElementById('delivery-sales-select').value;
-  const s = salesList.find(x => x.id === salesId);
-  populateDeliveryProductSelect(select, s ? s.productIds : null, defaultData ? defaultData.productId : '');
-
-  // Render opsi multi satuan jika ada defaultData
-  if (defaultData && defaultData.productId) {
-    updateDeliveryRowUnitOptions(tr, defaultData.productId, defaultData.unitType, defaultData.ratio);
+  const s = salesList.find(x => x.id === document.getElementById('delivery-sales-select').value);
+  populateDeliveryProductSelect(tr.querySelector('.delivery-item-prod-select'), s ? s.productIds : null, d ? d.productId : '');
+  updateDeliveryRowUnitOptions(tr, d ? d.productId : '', d ? d.unitType : 'pcs', d ? d.ratio : null);
+  if (d) {
+    // Catatan lama tanpa "caraHarga": harga per pcs, kecuali yang dulu dipilih Borongan
+    tr.querySelector('.delivery-item-cara').value = d.caraHarga || (d.unitType === 'split_total' ? 'total' : 'pcs');
+    tr.querySelector('.delivery-item-price-nota').value = Number(d.hargaNota || d.hargaBeli) ? formatRupiah(Math.round(d.hargaNota || d.hargaBeli)) : '';
   }
-
-  if (defaultData) {
-    calculateDeliveryRowSubtotal(select);
-  }
-}
-
-function updateDeliveryRowUnitOptions(tr, prodId, selectedUnitType = 'pcs', preferredRatio = null) {
-  const unitSelect = tr.querySelector('.delivery-item-unit-type');
-  if (!unitSelect) return;
-
-  const prod = products.find(p => p.id === prodId);
-  unitSelect.innerHTML = '<option value="pcs" data-ratio="1">Satuan (Pcs)</option>';
-
-  if (prod) {
-    if (Array.isArray(prod.units) && prod.units.length > 0) {
-      prod.units.forEach(u => {
-        const r = parseFloat(u.ratio) || 1;
-        const opt = document.createElement('option');
-        opt.value = `unit_${r}`;
-        opt.dataset.ratio = r;
-        opt.dataset.name = u.name || 'Kemasan';
-        opt.textContent = `${u.name || 'Kemasan'} (isi ${r} pcs)`;
-        unitSelect.appendChild(opt);
-      });
-    } else if (prod.has_unit_box && prod.isi_box > 0) {
-      const r = parseFloat(prod.isi_box) || 1;
-      const opt = document.createElement('option');
-      opt.value = `unit_${r}`;
-      opt.dataset.ratio = r;
-      opt.dataset.name = prod.nama_box || 'Box';
-      opt.textContent = `${prod.nama_box || 'Box'} (isi ${r} pcs)`;
-      unitSelect.appendChild(opt);
-    }
-  }
-
-  // Opsi Borongan / Total Nota (Dibagi Jumlah) selalu tersedia agar mudah membagi total nota
-  const optSplit = document.createElement('option');
-  optSplit.value = 'split_total';
-  optSplit.dataset.ratio = '1';
-  optSplit.dataset.name = 'Pcs';
-  optSplit.textContent = 'Borongan / Total Nota (Dibagi Jumlah Pcs)';
-  unitSelect.appendChild(optSplit);
-
-  // Set selected unit type
-  if (selectedUnitType) {
-    let matched = false;
-    for (let opt of unitSelect.options) {
-      if (opt.value === selectedUnitType || (preferredRatio && parseFloat(opt.dataset.ratio) === parseFloat(preferredRatio))) {
-        opt.selected = true;
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) {
-      unitSelect.value = 'pcs';
-    }
-  }
-}
-
-function removeDeliveryItemRow(btn) {
-  const tr = btn.closest('tr');
-  if (tr) {
-    tr.remove();
-    calculateDeliveryGrandTotal();
-  }
-}
-
-function onDeliveryItemSelectChanged(selectEl) {
-  const prodId = selectEl.value;
-  const tr = selectEl.closest('tr');
-  if (!tr) return;
-
-  const prod = products.find(p => p.id === prodId);
-  if (prod) {
-    updateDeliveryRowUnitOptions(tr, prodId, 'pcs');
-
-    const notaInput = tr.querySelector('.delivery-item-price-nota');
-    const buyInput = tr.querySelector('.delivery-item-price-buy');
-    const sellInput = tr.querySelector('.delivery-item-price-sell');
-    const expiryInput = tr.querySelector('.delivery-item-expiry');
-
-    const defaultBuy = prod.harga_beli || 0;
-    if (notaInput) notaInput.value = defaultBuy;
-    if (buyInput) buyInput.value = defaultBuy;
-    if (sellInput) sellInput.value = prod.harga_jual || prod.harga || 0;
-    if (expiryInput) {
-      expiryInput.value = ''; // Jangan overwrite otomatis dengan exp lama agar penerimaan nota bisa memasukkan tanggal exp baru yang tertera di kardus/produk yang datang
-      expiryInput.title = prod.tanggal_kadaluarsa ? `Exp stok lama: ${prod.tanggal_kadaluarsa}` : '';
-      expiryInput.placeholder = prod.tanggal_kadaluarsa || 'YYYY-MM-DD';
-    }
-
-    calculateDeliveryRowSubtotal(selectEl);
-  }
-}
-
-function calculateDeliveryRowSubtotal(el) {
-  const tr = el.closest('tr');
-  if (!tr) return;
-
-  const qty = Number(tr.querySelector('.delivery-item-qty')?.value) || 0;
-  const unitSelect = tr.querySelector('.delivery-item-unit-type');
-  const unitType = unitSelect?.value || 'pcs';
-  const selectedOpt = unitSelect?.options[unitSelect?.selectedIndex];
-  const unitRatio = selectedOpt ? (parseFloat(selectedOpt.dataset.ratio) || 1) : 1;
-  const unitName = selectedOpt ? (selectedOpt.dataset.name || 'Box') : 'Box';
-
-  const notaInput = tr.querySelector('.delivery-item-price-nota');
-  const buyInput = tr.querySelector('.delivery-item-price-buy');
-  const hintEl = tr.querySelector('.delivery-item-unit-hint');
-
-  const priceNota = Number(notaInput?.value) || 0;
-  const hasPpn = document.getElementById('delivery-has-ppn')?.checked ?? false;
-  const ppnRate = hasPpn ? (Number(document.getElementById('delivery-ppn-percent')?.value) || 0) : 0;
-
-  // Tampilkan keterangan konversi jika ratio > 1 atau jika opsi borongan
-  if (hintEl) {
-    if (unitType === 'split_total' || unitType === 'box') {
-      hintEl.style.display = 'block';
-      hintEl.textContent = `💰 Rp ${formatRupiah(priceNota)} dibagi ${qty} pcs = Rp ${formatRupiah(modalPlusPpn)}/pcs`;
-    } else if (unitRatio > 1) {
-      hintEl.style.display = 'block';
-      hintEl.textContent = `1 ${unitName} = ${unitRatio} pcs (Total: ${qty * unitRatio} pcs)`;
-    } else {
-      hintEl.style.display = 'none';
-      hintEl.textContent = '';
-    }
-  }
-
-  // Hitung Modal Dasar per Pcs (DPP):
-  // 1. Opsi Borongan / Total Nota (unitType === 'split_total' atau 'box'):
-  //    Harga di nota adalah TOTAL borongan untuk sejumlah 'qty' pcs (misal 35.100 untuk 3 pcs).
-  //    Modal dasar per pcs = 35.100 / 3 = 11.700.
-  // 2. Kemasan bertingkat utuh (Dus/Renteng) atau Satuan (pcs):
-  //    Harga di nota adalah harga per pcs langsung (TIDAK DIBAGI).
-  let basePerPcs = priceNota;
-  if (unitType === 'split_total' || unitType === 'box') {
-    basePerPcs = qty > 0 ? (priceNota / qty) : 0;
-  }
-
-  let modalPlusPpn = basePerPcs;
-  if (hasPpn && ppnRate > 0) {
-    modalPlusPpn = Math.round(basePerPcs * (1 + (ppnRate / 100)));
-  } else {
-    modalPlusPpn = Math.round(basePerPcs);
-  }
-
-  if (buyInput) {
-    buyInput.value = modalPlusPpn;
-  }
-
-  // Update ulang hint agar menampilkan nominal modalPlusPpn yang akurat
-  if (hintEl && (unitType === 'split_total' || unitType === 'box')) {
-    hintEl.textContent = `💰 Rp ${formatRupiah(priceNota)} dibagi ${qty} pcs = Rp ${formatRupiah(modalPlusPpn)}/pcs`;
-  }
-
-  // Subtotal tagihan nota:
-  // Total tagihan = Total jumlah pcs yang masuk * harga beli modal per pcs
-  // Jika dus/renteng (ratio > 1): total pcs = qty * unitRatio -> subtotal = (qty * unitRatio) * modalPlusPpn
-  // Jika satuan/borongan: total pcs = qty -> subtotal = qty * modalPlusPpn
-  const totalEffectivePcs = unitRatio > 1 ? (qty * unitRatio) : qty;
-  const subtotal = totalEffectivePcs * modalPlusPpn;
-
-  const subtotalCell = tr.querySelector('.delivery-item-subtotal');
-  if (subtotalCell) {
-    subtotalCell.textContent = formatRupiah(subtotal);
-  }
-
   calculateDeliveryGrandTotal();
 }
 
-function calculateDeliveryGrandTotal() {
-  let totalKotor = 0;
-  document.querySelectorAll('#delivery-items-tbody tr').forEach(tr => {
-    const qty = Number(tr.querySelector('.delivery-item-qty')?.value) || 0;
-    const unitSelect = tr.querySelector('.delivery-item-unit-type');
-    const selectedOpt = unitSelect?.options[unitSelect?.selectedIndex];
-    const unitRatio = selectedOpt ? (parseFloat(selectedOpt.dataset.ratio) || 1) : 1;
+function updateDeliveryRowUnitOptions(tr, prodId, jenis = 'pcs', ratioLama = null) {
+  const pilih = tr.querySelector('.delivery-item-unit-type');
+  if (!pilih) return;
+  const p = products.find(x => x.id === prodId);
+  const daftar = p ? (Array.isArray(p.units) && p.units.length ? p.units.map(u => [u.name, u.ratio]) : p.has_unit_box && p.isi_box > 0 ? [[p.nama_box, p.isi_box]] : []) : [];
+  const r = Number(ratioLama) || 1;
+  if (r > 1 && !daftar.some(x => Number(x[1]) === r)) daftar.push(['Kemasan', r]); // satuan di nota lama yang sudah dihapus dari produk
+  pilih.innerHTML = '<option value="pcs" data-ratio="1" data-name="Pcs">Pcs</option>' + daftar.filter(x => Number(x[1]) > 1).map(([n, i]) => `<option value="unit_${Number(i)}" data-ratio="${Number(i)}" data-name="${escapeHtml(n || 'Kemasan')}">${escapeHtml(n || 'Kemasan')} (isi ${Number(i)})</option>`).join('');
+  pilih.value = r > 1 ? `unit_${r}` : (jenis && [...pilih.options].some(o => o.value === jenis) ? jenis : 'pcs');
+  isiCaraHarga(tr);
+}
 
-    const buyInput = tr.querySelector('.delivery-item-price-buy');
-    const finalPrice = Number(buyInput?.value) || 0;
-    const effectivePcs = unitRatio > 1 ? (qty * unitRatio) : qty;
-    totalKotor += (effectivePcs * finalPrice);
+function isiCaraHarga(tr, nilai) {
+  const cara = tr.querySelector('.delivery-item-cara');
+  const pilih = tr.querySelector('.delivery-item-unit-type');
+  if (!cara || !pilih) return;
+  const opt = pilih.options[pilih.selectedIndex];
+  const kemasan = opt && Number(opt.dataset.ratio) > 1;
+  const lama = nilai || cara.value;
+  cara.innerHTML = `<option value="pcs">per pcs</option>${kemasan ? `<option value="satuan">per ${escapeHtml(opt.dataset.name)}</option>` : ''}<option value="total">untuk semuanya</option>`;
+  cara.value = [...cara.options].some(o => o.value === lama) ? lama : 'pcs';
+}
+
+function onSatuanNotaBerubah(el) {
+  const tr = el.closest('tr');
+  const kemasan = Number(el.options[el.selectedIndex]?.dataset.ratio) > 1;
+  const cara = tr.querySelector('.delivery-item-cara')?.value;
+  // Pilih Dus/Renteng: harga di nota biasanya juga harga per dus
+  isiCaraHarga(tr, cara === 'total' ? 'total' : kemasan ? 'satuan' : 'pcs');
+  calculateDeliveryGrandTotal();
+}
+
+function removeDeliveryItemRow(btn) {
+  btn.closest('tr')?.remove();
+  calculateDeliveryGrandTotal();
+}
+
+function onDeliveryItemSelectChanged(selectEl) {
+  const tr = selectEl.closest('tr');
+  const prod = products.find(p => p.id === selectEl.value);
+  if (!tr || !prod) { calculateDeliveryGrandTotal(); return; }
+  delete tr.dataset.bulatPcs;
+  updateDeliveryRowUnitOptions(tr, prod.id, 'pcs');
+  isiCaraHarga(tr, 'pcs');
+  tr.querySelector('.delivery-item-disc').value = '';
+  tr.querySelector('.delivery-item-bonus').value = '';
+  // Harga beli terakhir sudah termasuk PPN & diskon, jadi hanya ditampilkan sebagai contoh, bukan diisikan
+  const harga = tr.querySelector('.delivery-item-price-nota');
+  harga.value = '';
+  harga.placeholder = prod.harga_beli ? `modal lalu ${formatRupiah(prod.harga_beli)}` : '0';
+  tr.querySelector('.delivery-item-price-sell').value = Number(prod.harga_jual || prod.harga) ? formatRupiah(prod.harga_jual || prod.harga) : '';
+  const exp = tr.querySelector('.delivery-item-expiry');
+  exp.value = ''; // tanggal exp baru diisi sesuai barang yang datang
+  exp.title = prod.tanggal_kadaluarsa ? `Exp stok lama: ${prod.tanggal_kadaluarsa}` : '';
+  // Dibuka sendiri kalau memang perlu diisi: belum ada harga jual, atau barangnya punya tanggal kadaluarsa
+  tr.querySelector('.nota-tambahan').open = !Number(prod.harga_jual || prod.harga) || !!prod.tanggal_kadaluarsa;
+  calculateDeliveryGrandTotal();
+}
+
+// Hanya tahu total semua barang: dibagi ke tiap barang sebanding harga jualnya
+async function bagiTotalBorongan() {
+  const baris = hitungNota().baris.filter(b => b.productId && b.pcs > 0);
+  if (baris.length === 0) { alert('Masukkan dulu barang dan jumlahnya, baru totalnya dibagi.'); return; }
+  const jawab = await showAppPrompt(`Berapa total harga untuk ${baris.length} jenis barang ini (belum dipotong diskon)?\n\nTotalnya dibagi ke tiap barang sebanding harga jualnya, jadi modal per pcs langsung ketemu.`, '', { title: 'Bagi Total Borongan', placeholder: 'Contoh: 500000' });
+  const total = Math.round(angkaTeks(String(jawab || '').replace(/[^\d.,]/g, '')));
+  if (!total) return;
+  const adaJual = baris.every(b => b.hargaJual > 0);
+  const bobot = baris.map(b => b.pcs * (adaJual ? b.hargaJual : 1));
+  const semua = bobot.reduce((a, x) => a + x, 0);
+  let sisa = total;
+  baris.forEach((b, i) => {
+    const bagian = i === baris.length - 1 ? sisa : Math.round(total * bobot[i] / semua);
+    sisa -= bagian;
+    delete b.tr.dataset.bulatPcs;
+    b.tr.querySelector('.delivery-item-cara').value = 'total';
+    b.tr.querySelector('.delivery-item-price-nota').value = formatRupiah(bagian);
+    b.tr.querySelector('.delivery-item-disc').value = '';
   });
-
-  const diskon = Number(document.getElementById('delivery-discount').value) || 0;
-
-  // Hitung total nilai retur yang dipilih untuk dipotong
-  let totalReturPotongan = 0;
-  document.querySelectorAll('#delivery-return-checkbox-list .chk-delivery-return-deduct:checked').forEach(cb => {
-    totalReturPotongan += (Number(cb.dataset.amount) || 0);
-  });
-
-  const displayReturDeduct = document.getElementById('delivery-return-discount-display');
-  if (displayReturDeduct) {
-    displayReturDeduct.value = formatRupiah(totalReturPotongan);
-  }
-
-  const totalBersih = Math.max(0, totalKotor - diskon - totalReturPotongan);
-
-  const displayEl = document.getElementById('delivery-grand-total-display');
-  if (displayEl) {
-    displayEl.textContent = formatRupiah(totalBersih);
-  }
-
-  // Hitung sisa hutang jika status tempo
-  const payStatus = document.getElementById('delivery-pay-status') ? document.getElementById('delivery-pay-status').value : 'Lunas';
-  if (payStatus === 'Tempo') {
-    const paid = Number(document.getElementById('delivery-paid-amount').value) || 0;
-    const remaining = Math.max(0, totalBersih - paid);
-    const remDisplay = document.getElementById('delivery-remaining-balance-display');
-    if (remDisplay) remDisplay.textContent = formatRupiah(remaining);
-  }
+  calculateDeliveryGrandTotal();
+  if (!adaJual) alert('Ada barang yang belum punya harga jual, jadi totalnya dibagi rata per pcs.');
 }
 
 function saveSalesDelivery(e) {
@@ -26613,7 +27563,8 @@ function saveSalesDelivery(e) {
   const salesId = document.getElementById('delivery-sales-select').value;
   const noNota = document.getElementById('delivery-invoice-no').value.trim();
   const tanggal = document.getElementById('delivery-date').value;
-  const diskon = Number(document.getElementById('delivery-discount').value) || 0;
+  const nota = hitungNota();
+  const diskon = nota.diskon;
   const bonusInfo = document.getElementById('delivery-bonus-info').value.trim();
   const rawImageUrl = document.getElementById('delivery-image-url') ? document.getElementById('delivery-image-url').value.trim() : '';
   const imageUrl = normalizeImageUrl(rawImageUrl);
@@ -26621,7 +27572,7 @@ function saveSalesDelivery(e) {
   // Status Pembayaran & Tempo
   const payStatus = document.getElementById('delivery-pay-status').value;
   const dueDate = document.getElementById('delivery-due-date').value;
-  let paidAmount = Number(document.getElementById('delivery-paid-amount').value) || 0;
+  let paidAmount = angkaTeks(document.getElementById('delivery-paid-amount').value);
 
   if (!salesId) {
     alert('Pilih sales terlebih dahulu!');
@@ -26655,46 +27606,32 @@ function saveSalesDelivery(e) {
   let totalTagihan = 0;
   let hasValidItem = false;
 
-  for (let i = 0; i < rows.length; i++) {
-    const tr = rows[i];
-    const prodId = tr.querySelector('.delivery-item-prod-select').value;
-    const unitSelect = tr.querySelector('.delivery-item-unit-type');
-    const unitType = unitSelect?.value || 'pcs';
-    const selectedOpt = unitSelect?.options[unitSelect?.selectedIndex];
-    const unitRatio = selectedOpt ? (parseFloat(selectedOpt.dataset.ratio) || 1) : 1;
-    const unitName = selectedOpt ? (selectedOpt.dataset.name || 'Box') : 'Box';
-
-    const qty = Number(tr.querySelector('.delivery-item-qty').value) || 0;
-    const hargaNota = Number(tr.querySelector('.delivery-item-price-nota')?.value) || 0;
-    const hargaBeli = Number(tr.querySelector('.delivery-item-price-buy').value) || hargaNota;
-    const hargaJual = Number(tr.querySelector('.delivery-item-price-sell').value) || 0;
-    const expired = tr.querySelector('.delivery-item-expiry').value;
-
-    if (!prodId) continue;
-    if (qty <= 0) {
-      alert(`Jumlah barang pada baris #${i + 1} harus lebih dari 0!`);
-      return;
+  for (const b of nota.baris) {
+    if (!b.productId) {
+      if (b.harga > 0) { alert('Ada barang yang sudah diisi harganya tapi produknya belum dipilih!'); return; }
+      continue;
     }
-
-    const prod = products.find(p => p.id === prodId);
-    // Subtotal tagihan sales didasarkan pada harga beli akhir (Modal + PPN) dikali total fisik pcs yang masuk
-    const effectivePcs = unitRatio > 1 ? (qty * unitRatio) : qty;
-    const subtotal = effectivePcs * hargaBeli;
-    totalTagihan += subtotal;
+    const prod = products.find(p => p.id === b.productId);
+    const nama = prod ? prod.nama : ((salesDeliveries.find(x => x.id === document.getElementById('delivery-id')?.value)?.items || []).find(x => x.productId === b.productId)?.nama || 'Produk');
+    if (b.qty <= 0) { alert(`Jumlah "${nama}" harus lebih dari 0!`); return; }
+    if (b.harga <= 0 && b.persen < 100) { alert(`Harga "${nama}" di nota belum diisi!\n\nKalau barangnya memang gratis, isi harganya lalu tulis diskon 100.`); return; }
+    totalTagihan += b.total;
     hasValidItem = true;
-
     items.push({
-      productId: prodId,
-      nama: prod ? prod.nama : 'Produk',
-      unitType: unitType,
-      unitName: unitName,
-      ratio: unitRatio,
-      qty: qty,
-      hargaNota: hargaNota,
-      hargaBeli: hargaBeli, // Harga Modal per pcs + PPN
-      hargaJual: hargaJual,
-      expired: expired,
-      subtotal: subtotal
+      productId: b.productId,
+      nama,
+      unitType: b.unitType,
+      unitName: b.unitName,
+      ratio: b.ratio,
+      qty: b.qty,
+      hargaNota: b.harga,
+      caraHarga: b.tr.dataset.bulatPcs === '1' ? undefined : b.cara, // harga di nota untuk: 'pcs' | 'satuan' | 'total'
+      diskon: b.diskonTeks || undefined,
+      hargaBeli: b.hpp, // modal bersih per pcs (setelah diskon & PPN)
+      hargaJual: b.hargaJual || Number(prod && prod.harga_jual) || 0,
+      bonus: b.bonus || undefined, // pcs gratis, ikut masuk stok
+      expired: b.expired,
+      subtotal: b.total
     });
   }
 
@@ -26720,35 +27657,46 @@ function saveSalesDelivery(e) {
   const sisaTagihan = Math.max(0, grandTotal - paidAmount);
   const isFullyPaid = sisaTagihan <= 0;
 
+  // Cek apakah mode Edit atau Baru
+  const editingDeliveryId = document.getElementById('delivery-id')?.value;
+  const existingDelivery = editingDeliveryId ? salesDeliveries.find(x => x.id === editingDeliveryId) : null;
+  const sudahDibayar = existingDelivery ? (Array.isArray(existingDelivery.riwayatBayar) ? existingDelivery.riwayatBayar : []).reduce((a, b) => a + (Number(b.nominal) || 0), 0) : 0;
+
   // Validasi Kecukupan Cash Revenue Toko jika pembayaran menggunakan Saldo Penjualan Kasir
   const deliveryFundSource = (document.getElementById('delivery-fund-source')?.value) || 'saldo_penjualan';
-  if (paidAmount > 0 && deliveryFundSource === 'saldo_penjualan') {
+  const bayarBaru = paidAmount - (existingDelivery && (existingDelivery.sumberDana || 'dana_lain') === deliveryFundSource ? sudahDibayar : 0); // yang sudah dibayar dulu tidak dihitung lagi
+  if (bayarBaru > 0 && deliveryFundSource === 'saldo_penjualan') {
     const availableCash = typeof getCurrentCashierAvailableCash === 'function' ? getCurrentCashierAvailableCash() : 0;
-    if (paidAmount > availableCash) {
-      alert(`⚠️ Saldo Kasir Tidak Mencukupi!\n\nNominal pembayaran nota: Rp ${formatRupiah(paidAmount)}\nSaldo kasir tersedia saat ini: Rp ${formatRupiah(availableCash)}\n\nKekurangan dana: Rp ${formatRupiah(paidAmount - availableCash)}.\nSilakan pilih opsi sumber dana "Gunakan Dana Lain / Kas Luar Toko" atau sesuaikan nominal bayar / jadikan Tempo.`);
+    if (bayarBaru > availableCash) {
+      alert(`⚠️ Saldo Kasir Tidak Mencukupi!\n\nNominal pembayaran nota: Rp ${formatRupiah(bayarBaru)}\nSaldo kasir tersedia saat ini: Rp ${formatRupiah(availableCash)}\n\nKekurangan dana: Rp ${formatRupiah(bayarBaru - availableCash)}.\nSilakan pilih opsi sumber dana "Gunakan Dana Lain / Kas Luar Toko" atau sesuaikan nominal bayar / jadikan Tempo.`);
       return;
     }
   }
 
-  // Cek apakah mode Edit atau Baru
-  const editingDeliveryId = document.getElementById('delivery-id')?.value;
-  const existingDelivery = editingDeliveryId ? salesDeliveries.find(x => x.id === editingDeliveryId) : null;
 
   // 1. Update Stok, Harga Beli, Harga Jual, dan Tanggal Kadaluarsa pada masing-masing produk
   let updatedAnyProduct = false;
   const priceChangedProducts = [];
 
-  // Jika sedang edit, kembalikan stok lama terlebih dahulu
-  if (existingDelivery && existingDelivery.items) {
-    existingDelivery.items.forEach(oldItem => {
-      const p = products.find(prod => prod.id === oldItem.productId);
-      if (p) {
-        const oldEffectiveQty = (Number(oldItem.qty) || 0) * (Number(oldItem.ratio) || 1);
-        p.stok = Math.max(0, (Number(p.stok) || 0) - oldEffectiveQty);
-        updatedAnyProduct = true;
-      }
-    });
-  }
+  // Saat edit, stok hanya bergeser sebesar SELISIH isi nota lama dan baru. Barang yang sudah terjual tidak ikut terhitung lagi.
+  const lamaPcs = new Map(), lamaItem = new Map();
+  (existingDelivery && Array.isArray(existingDelivery.items) ? existingDelivery.items : []).forEach(it => {
+    lamaPcs.set(it.productId, (lamaPcs.get(it.productId) || 0) + pcsMasukNota(it));
+    lamaItem.set(it.productId, it);
+  });
+  const ubahStok = (p, beda, expired) => {
+    if (!beda) return;
+    p.stok = (Number(p.stok) || 0) + beda;
+    if (beda > 0) addProductBatch(p, beda, expired); else deductProductBatchesFEFO(p, -beda);
+  };
+  lamaPcs.forEach((pcs, id) => {
+    if (items.some(it => it.productId === id)) return;
+    const p = products.find(prod => prod.id === id); // barang dihapus dari nota
+    if (!p) return;
+    ubahStok(p, -pcs);
+    updatedAnyProduct = true;
+    if (firebaseDb && typeof saveProductCloud === 'function') saveProductCloud(p);
+  });
 
   // Tambahkan stok dari items baru
   items.forEach(item => {
@@ -26756,7 +27704,10 @@ function saveSalesDelivery(e) {
     if (prod) {
       const oldHargaJual = Number(prod.harga_jual || prod.harga || 0);
       const newHargaJual = Number(item.hargaJual || 0);
-      if (newHargaJual !== oldHargaJual && oldHargaJual > 0 && newHargaJual > 0) {
+      const itLama = lamaItem.get(item.productId);
+      // Nota lama yang diedit tidak boleh mengembalikan harga sekarang ke harga dulu, kecuali harganya memang diubah di nota
+      const pakaiHarga = !itLama || Number(itLama.hargaBeli) !== Number(item.hargaBeli) || Number(itLama.hargaJual) !== Number(item.hargaJual);
+      if (pakaiHarga && newHargaJual !== oldHargaJual && oldHargaJual > 0 && newHargaJual > 0) {
         priceChangedProducts.push({
           product: prod,
           oldPrice: oldHargaJual,
@@ -26764,26 +27715,25 @@ function saveSalesDelivery(e) {
         });
       }
 
-      const effectiveQty = item.qty * (item.ratio || 1);
-      prod.stok = (Number(prod.stok) || 0) + effectiveQty;
-      prod.harga_beli = item.hargaBeli;
-      prod.harga_jual = item.hargaJual;
-      prod.harga = item.hargaJual; // fallback kompatibilitas
+      const effectiveQty = pcsMasukNota(item);
+      if (itLama && itLama.expired && item.expired && itLama.expired !== item.expired && Array.isArray(prod.batches)) {
+        prod.batches.forEach(b => { if (b.expired === itLama.expired) b.expired = item.expired; });
+        syncProductEarliestExpiry(prod);
+      }
+      ubahStok(prod, effectiveQty - (lamaPcs.get(item.productId) || 0), item.expired);
+      lamaPcs.set(item.productId, 0);
+      if (pakaiHarga) {
+        if (item.hargaBeli > 0) prod.harga_beli = item.hargaBeli; // barang gratis (diskon 100%) tidak membuat modalnya jadi 0
+        prod.harga_jual = item.hargaJual;
+        prod.harga = item.hargaJual; // fallback kompatibilitas
+      }
       if (prod.is_discontinued || prod.status_kulak === 'discontinue') {
         prod.is_discontinued = false;
         prod.status_kulak = 'aktif';
       }
-      // Multi-Batch Expired FEFO: Tambahkan batch baru dan sinkronkan tanggal kadaluarsa terawal
-      if (typeof addProductBatch === 'function') {
-        addProductBatch(prod, effectiveQty, item.expired);
-      } else {
-        if (item.expired) {
-          prod.tanggal_kadaluarsa = item.expired;
-        }
-      }
 
       // Proteksi Otomatis: Jika harga beli naik, pastikan harga jual kemasan (renteng/dus) tidak berada di bawah modal baru
-      if (Array.isArray(prod.units) && prod.units.length > 0) {
+      if (pakaiHarga && Array.isArray(prod.units) && prod.units.length > 0) {
         prod.units.forEach(u => {
           const modalDusBaru = u.ratio * item.hargaBeli;
           if (u.price < modalDusBaru) {
@@ -26813,7 +27763,7 @@ function saveSalesDelivery(e) {
     salesReturns.forEach(r => {
       if (deductedReturnIds.includes(r.id)) {
         r.status = 'Sudah Diganti Fisik';
-        r.catatan = (r.catatan ? r.catatan + ' ' : '') + `[Dipotong di Nota: ${noNota}]`;
+        if (!String(r.catatan || '').includes(`[Dipotong di Nota: ${noNota}]`)) r.catatan = (r.catatan ? r.catatan + ' ' : '') + `[Dipotong di Nota: ${noNota}]`;
       }
     });
     saveSalesReturnsLocally();
@@ -26832,6 +27782,9 @@ function saveSalesDelivery(e) {
     hasPpn: document.getElementById('delivery-has-ppn')?.checked ?? false,
     ppnPercent: (document.getElementById('delivery-has-ppn')?.checked) ? (Number(document.getElementById('delivery-ppn-percent')?.value) || 0) : 0,
     diskon: diskon,
+    diskonIsi: nota.isiDiskon,
+    diskonJenis: nota.jenis,
+    diskonKeHpp: nota.bagiDiskon,
     returDeduction: totalReturPotongan,
     deductedReturnIds: deductedReturnIds,
     grandTotal: grandTotal,
@@ -26874,6 +27827,7 @@ function saveSalesDelivery(e) {
       return oldRiwayat;
     })() : (paidAmount > 0 ? [
       {
+        id_shift: idShiftKini(),
         tanggal: tanggal,
         nominal: paidAmount,
         sumberDana: (document.getElementById('delivery-fund-source')?.value) || 'dana_lain',
@@ -26884,6 +27838,18 @@ function saveSalesDelivery(e) {
     createdAt: existingDelivery ? existingDelivery.createdAt : new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
+
+  // Pembayaran yang ditambah/dikurangi lewat Edit harus ikut tercatat, supaya uang keluarnya terhitung di laporan
+  const bedaBayar = existingDelivery ? paidAmount - sudahDibayar : 0;
+  if (bedaBayar) {
+    deliveryRecord.riwayatBayar.push({
+      id_shift: idShiftKini(),
+      tanggal: getLocalISODate(new Date()).slice(0, 10),
+      nominal: bedaBayar,
+      sumberDana: deliveryRecord.sumberDana,
+      catatan: (bedaBayar > 0 ? 'Pembayaran lewat Edit Nota' : 'Koreksi pembayaran lewat Edit Nota') + (deliveryRecord.sumberDana === 'saldo_penjualan' ? ' [Potong Saldo Kasir]' : ' [Dana Luar Toko]')
+    });
+  }
 
   if (existingDelivery) {
     const idx = salesDeliveries.findIndex(x => x.id === existingDelivery.id);
@@ -26979,7 +27945,7 @@ function renderSalesDeliveriesTable() {
     return;
   }
 
-  const todayStr = getLocalISODate();
+  const todayStr = getLocalISODate().slice(0, 10);
 
   filtered.forEach(d => {
     const tr = document.createElement('tr');
@@ -26987,7 +27953,7 @@ function renderSalesDeliveriesTable() {
     // Ringkasan item barang
     const itemSummary = (d.items || []).map(i => {
       const expStr = i.expired ? ` (Exp: ${i.expired})` : '';
-      return `<div>• <strong>${escapeHtml(i.nama)}</strong>: ${i.qty} pcs @${formatRupiah(i.hargaBeli)}${expStr}</div>`;
+      return `<div>• <strong>${escapeHtml(i.nama)}</strong>: ${escapeHtml(teksJumlahNota(i))} @${formatRupiah(i.hargaBeli)}${expStr}</div>`;
     }).join('');
 
     // Status Pembayaran & Tempo
@@ -27102,7 +28068,7 @@ function openSalesPayModal(deliveryId) {
 
   document.getElementById('pay-amount-input').value = sisa;
   document.getElementById('pay-amount-input').max = sisa;
-  document.getElementById('pay-date-input').value = getLocalISODate();
+  document.getElementById('pay-date-input').value = getLocalISODate().slice(0, 10);
   document.getElementById('pay-notes-input').value = `Pelunasan nota ke ${d.salesName}`;
   const paySourceSelect = document.getElementById('pay-source-input');
   if (paySourceSelect) {
@@ -27179,6 +28145,7 @@ async function saveSalesPayment(e) {
     d.riwayatBayar = [];
   }
   d.riwayatBayar.push({
+    id_shift: idShiftKini(),
     tanggal: tanggal,
     nominal: nominal,
     sumberDana: sumberDana,
@@ -27259,7 +28226,7 @@ function openAddSalesReturnModal() {
 
   document.getElementById('return-qty').value = '';
   
-  const today = getLocalISODate();
+  const today = getLocalISODate().slice(0, 10);
   document.getElementById('return-date').value = today;
   document.getElementById('return-reason').value = 'Kadaluarsa / Expired';
   document.getElementById('return-status').value = 'Potong Tagihan Nota Berikutnya';
@@ -27680,7 +28647,7 @@ function onSalesRekapFilterChange() {
 
   if (typeEl && dateInput && monthInput) {
     const filterType = typeEl.value;
-    const today = getLocalISODate();
+    const today = getLocalISODate().slice(0, 10);
     const thisMonth = today.slice(0, 7);
 
     if (filterType === 'hari') {
@@ -27786,7 +28753,7 @@ function renderSalesRekapView() {
   // Gabungkan ke dalam satu tabel kronologis
   const mergedLogs = [];
   deliveries.forEach(d => {
-    const itemDetails = (d.items || []).map(i => `${i.nama} (${i.qty} pcs)`).join(', ');
+    const itemDetails = (d.items || []).map(i => `${i.nama} (${teksJumlahNota(i)})`).join(', ');
     const sisa = (d.sisaTagihan !== undefined) ? d.sisaTagihan : (d.statusBayar === 'Tempo' ? d.grandTotal : 0);
     const isLunas = sisa <= 0;
 
@@ -27979,8 +28946,8 @@ function printSalesRekapReport() {
 
     if (Array.isArray(d.items) && d.items.length > 0) {
       d.items.forEach((item, itemIdx) => {
-        totalQtyNota += (Number(item.qty) || 0);
-        totalFisikBarangMasuk += (Number(item.qty) || 0);
+        totalQtyNota += pcsMasukNota(item);
+        totalFisikBarangMasuk += pcsMasukNota(item);
 
         const hargaNota = Number(item.hargaNota) || Number(item.hargaBeli) || 0;
         const hargaBeliModal = Number(item.hargaBeli) || hargaNota;
@@ -27994,8 +28961,8 @@ function printSalesRekapReport() {
               <strong>${escapeHtml(item.nama || item.productName || item.productId || 'Produk')}</strong>
               <div style="font-size: 10px; color: #64748b; font-family: monospace;">ID: ${item.productId || '-'} ${item.expired ? `| Exp: ${item.expired}` : ''}</div>
             </td>
-            <td style="padding: 5px 6px; text-align: center; font-weight: 700;">${item.qty} pcs</td>
-            <td style="padding: 5px 6px; text-align: right; font-family: monospace;">Rp ${formatRupiah(hargaNota)}</td>
+            <td style="padding: 5px 6px; text-align: center; font-weight: 700;">${escapeHtml(teksJumlahNota(item))}</td>
+            <td style="padding: 5px 6px; text-align: right; font-family: monospace;">${escapeHtml(teksHargaNota(item))}</td>
             <td style="padding: 5px 6px; text-align: right; font-family: monospace; color: #0284c7;">Rp ${formatRupiah(hargaBeliModal)}</td>
             <td style="padding: 5px 6px; text-align: right; font-family: monospace; color: #16a34a;">Rp ${formatRupiah(hargaJual)}</td>
             <td style="padding: 5px 6px; text-align: right; font-weight: 700; font-family: monospace;">Rp ${formatRupiah(subtotalItem)}</td>
@@ -28302,7 +29269,7 @@ function printSingleSalesDeliveryReceipt(deliveryId) {
   if (Array.isArray(d.items) && d.items.length > 0) {
     d.items.forEach((item, itemIdx) => {
       const itemRatio = Number(item.ratio) || 1;
-      const totalItemPcs = (Number(item.qty) || 0) * itemRatio;
+      const totalItemPcs = pcsMasukNota(item);
       totalQtyNota += totalItemPcs;
 
       const hargaNota = Number(item.hargaNota) || Number(item.hargaBeli) || 0;
@@ -28310,9 +29277,7 @@ function printSingleSalesDeliveryReceipt(deliveryId) {
       const hargaJual = Number(item.hargaJual) || 0;
       const subtotalItem = Number(item.subtotal) || ((Number(item.qty) || 0) * hargaNota);
 
-      const unitText = itemRatio > 1 
-        ? `${item.qty} ${escapeHtml(item.unitName || 'Box')} <span style="color:#64748b; font-size:10px;">(${totalItemPcs} pcs)</span>`
-        : `${item.qty} pcs`;
+      const unitText = escapeHtml(teksJumlahNota(item));
 
       itemsTableRows += `
         <tr style="border-bottom: 1px solid #e2e8f0; font-size: 11px;">
@@ -28322,7 +29287,7 @@ function printSingleSalesDeliveryReceipt(deliveryId) {
             <div style="font-size: 10px; color: #64748b; font-family: monospace;">ID: ${item.productId || '-'} ${item.expired ? `| Exp: ${item.expired}` : ''}</div>
           </td>
           <td style="padding: 6px 8px; text-align: center; font-weight: 700;">${unitText}</td>
-          <td style="padding: 6px 8px; text-align: right; font-family: monospace;">Rp ${formatRupiah(hargaNota)}</td>
+          <td style="padding: 6px 8px; text-align: right; font-family: monospace;">${escapeHtml(teksHargaNota(item))}</td>
           <td style="padding: 6px 8px; text-align: right; font-family: monospace; color: #0284c7;">Rp ${formatRupiah(hargaBeliModal)}</td>
           <td style="padding: 6px 8px; text-align: right; font-family: monospace; color: #16a34a;">Rp ${formatRupiah(hargaJual)}</td>
           <td style="padding: 6px 8px; text-align: right; font-weight: 700; font-family: monospace;">Rp ${formatRupiah(subtotalItem)}</td>
@@ -28675,7 +29640,7 @@ async function shareSalesDeliveryToWhatsApp(deliveryId) {
   if (Array.isArray(d.items) && d.items.length > 0) {
     d.items.forEach((item, idx) => {
       const expStr = item.expired ? ` (Exp: ${item.expired})` : '';
-      text += `${idx + 1}. *${item.nama}*\n   ${item.qty} pcs @Rp ${formatRupiah(item.hargaBeli)} = Rp ${formatRupiah(item.subtotal)}${expStr}\n`;
+      text += `${idx + 1}. *${item.nama}*\n   ${teksJumlahNota(item)}, ${teksHargaNota(item)} = Rp ${formatRupiah(item.subtotal)}${expStr}\n`;
     });
   }
 
@@ -28783,8 +29748,8 @@ function printFilteredDeliveriesReport() {
 
     if (Array.isArray(d.items) && d.items.length > 0) {
       d.items.forEach((item, itemIdx) => {
-        totalQtyNota += (Number(item.qty) || 0);
-        totalItemPcsSemua += (Number(item.qty) || 0);
+        totalQtyNota += pcsMasukNota(item);
+        totalItemPcsSemua += pcsMasukNota(item);
 
         const hargaNota = Number(item.hargaNota) || Number(item.hargaBeli) || 0;
         const hargaBeliModal = Number(item.hargaBeli) || hargaNota;
@@ -28798,8 +29763,8 @@ function printFilteredDeliveriesReport() {
               <strong>${escapeHtml(item.nama || item.productName || item.productId || 'Produk')}</strong>
               <div style="font-size: 10px; color: #64748b; font-family: monospace;">ID: ${item.productId || '-'} ${item.expired ? `| Exp: ${item.expired}` : ''}</div>
             </td>
-            <td style="padding: 5px 6px; text-align: center; font-weight: 700;">${item.qty} pcs</td>
-            <td style="padding: 5px 6px; text-align: right; font-family: monospace;">Rp ${formatRupiah(hargaNota)}</td>
+            <td style="padding: 5px 6px; text-align: center; font-weight: 700;">${escapeHtml(teksJumlahNota(item))}</td>
+            <td style="padding: 5px 6px; text-align: right; font-family: monospace;">${escapeHtml(teksHargaNota(item))}</td>
             <td style="padding: 5px 6px; text-align: right; font-family: monospace; color: #0284c7;">Rp ${formatRupiah(hargaBeliModal)}</td>
             <td style="padding: 5px 6px; text-align: right; font-family: monospace; color: #16a34a;">Rp ${formatRupiah(hargaJual)}</td>
             <td style="padding: 5px 6px; text-align: right; font-weight: 700; font-family: monospace;">Rp ${formatRupiah(subtotalItem)}</td>
@@ -29213,7 +30178,7 @@ function exportSalesRekapCSV() {
   let csvContent = 'TANGGAL,TIPE,SALES,NO_NOTA_REFERENSI,RINCIAN_PRODUK,STATUS_BAYAR_GANTI,TOTAL_NILAI_RP\n';
 
   deliveries.forEach(d => {
-    const itemsText = (d.items || []).map(i => `${i.nama} (${i.qty} pcs)`).join('; ');
+    const itemsText = (d.items || []).map(i => `${i.nama} (${teksJumlahNota(i)})`).join('; ');
     const sisa = (d.sisaTagihan !== undefined) ? d.sisaTagihan : (d.statusBayar === 'Tempo' ? d.grandTotal : 0);
     const lastPayDate = (Array.isArray(d.riwayatBayar) && d.riwayatBayar.length > 0)
       ? d.riwayatBayar[d.riwayatBayar.length - 1].tanggal
@@ -29847,6 +30812,7 @@ async function submitPayDebt(event) {
       bayar: payAmount,
       metode: payMethod,
       kasir: activeCashier || 'Admin',
+      id_shift: idShiftKini(),
       catatan: payNotes || (sisaBaru <= 0 ? 'Pelunasan Penuh' : 'Cicilan Hutang')
     };
     tx.riwayat_pelunasan.push(pelunasanEntry);
@@ -29863,7 +30829,8 @@ async function submitPayDebt(event) {
         txId: tx.id,
         sumberDana: 'laci_kasir',
         keterangan: `Pelunasan Bon #${tx.id} (${tx.nama_pelanggan || 'Pelanggan'})`,
-        staff: activeCashier || 'Admin'
+        staff: activeCashier || 'Admin',
+        id_shift: idShiftKini()
       };
       if (!Array.isArray(expenses)) expenses = [];
       expenses.unshift(debtCashExpense);
@@ -29912,6 +30879,7 @@ async function quickPayFullDebt(txId) {
       bayar: sisa,
       metode: 'Tunai',
       kasir: activeCashier || 'Admin',
+      id_shift: idShiftKini(),
       catatan: 'Pelunasan Cepat Penuh'
     });
 
@@ -29928,7 +30896,8 @@ async function quickPayFullDebt(txId) {
       txId: tx.id,
       sumberDana: 'laci_kasir',
       keterangan: `Pelunasan Bon #${tx.id} (${tx.nama_pelanggan || 'Pelanggan'})`,
-      staff: activeCashier || 'Admin'
+      staff: activeCashier || 'Admin',
+      id_shift: idShiftKini()
     };
     if (!Array.isArray(expenses)) expenses = [];
     expenses.unshift(debtCashExpense);
@@ -30309,7 +31278,7 @@ async function sendWhatsAppDebtReminder(txId) {
   // Cari nomor HP pelanggan dari transaksi atau data master Member
   let phone = tx.telepon_pelanggan || '';
   if (!phone && tx.nama_pelanggan) {
-    const cust = customers.find(c => c.nama && c.nama.trim().toLowerCase() === tx.nama_pelanggan.trim().toLowerCase());
+    const cust = anggotaTransaksi(tx);
     if (cust && cust.telepon) phone = cust.telepon;
   }
 
@@ -30864,7 +31833,7 @@ function openManualDebtModal(editTxId) {
 
       // Cari customer terkait dan set member-id
       if (tx.nama_pelanggan) {
-        const cust = customers.find(c => c.nama.toLowerCase() === tx.nama_pelanggan.toLowerCase());
+        const cust = anggotaTransaksi(tx);
         if (cust) {
           document.getElementById('manual-debt-member-id').value = cust.id;
           selectManualDebtMember(cust, false);
@@ -31107,11 +32076,13 @@ function submitManualDebt(event) {
       keterangan_manual: keterangan,
       sumber_dana: fundSource,
       is_manual_debt: true,    // Flag: bukan transaksi jual beli
+      id_shift: idShiftKini(),
       riwayat_pelunasan: dp > 0 ? [{
         waktu: now.toISOString(),
         bayar: dp,
         metode: 'Tunai',
         kasir: activeCashier || 'Admin',
+        id_shift: idShiftKini(),
         catatan: 'DP / Uang Muka Awal'
       }] : []
     };
@@ -31215,7 +32186,7 @@ function openExpenseModal(type = 'keluar', editId = null) {
   typeInput.value = type;
 
   const now = new Date();
-  dateInput.value = now.toISOString().slice(0, 10);
+  dateInput.value = getLocalISODate(now).slice(0, 10);
 
   const categoriesMasuk = [
     { value: 'Kas Masuk Modal', label: 'Kas Masuk Modal Tunai' },
@@ -31278,7 +32249,7 @@ function openExpenseModal(type = 'keluar', editId = null) {
   if (editId) {
     const item = expenses.find(x => x.id === editId);
     if (item) {
-      dateInput.value = item.tanggal ? item.tanggal.slice(0, 10) : dateInput.value;
+      dateInput.value = item.tanggal ? parseTxDateStr(item.tanggal) : dateInput.value;
       amountInput.value = formatRupiah(item.nominal || 0);
       // Jika kategori lama tidak ada di dropdown (custom), tambahkan agar tidak hilang
       if (!Array.from(catInput.options).some(o => o.value === item.kategori)) {
@@ -31351,6 +32322,11 @@ async function submitExpenseForm(event) {
 
   if (editId) {
     const idx = expenses.findIndex(x => x.id === editId);
+    const lama = expenses[idx];
+    if (lama && (lama.is_debt_payment || lama.is_savings_mutation || lama.is_point_claim || lama.is_loan_disbursement) && (amount !== Number(lama.nominal) || type !== lama.tipe || source !== lama.sumberDana)) {
+      alert("⚠️ Catatan ini dibuat otomatis dari bon, tabungan, atau poin anggota.\nNominalnya tidak bisa diubah di sini karena catatan anggotanya jadi tidak cocok. Hapus catatan ini lalu ulangi pembayarannya.");
+      return;
+    }
     if (idx !== -1) {
       expenses[idx] = {
         ...expenses[idx],
@@ -31514,7 +32490,7 @@ function saveExpensesLocally() {
 
 function syncExpensesToCloud() {
   if (firebaseDb) {
-    firebaseDb.ref(getStorePath('expenses')).set(expenses).catch(err => {
+    firebaseDb.ref(getStorePath('expenses')).set(JSON.parse(JSON.stringify(expenses))).catch(err => {
       console.error("Gagal sinkron expenses ke cloud:", err);
     });
   }
@@ -31536,10 +32512,10 @@ function renderExpensesTable() {
   let countInMonth = 0;
   let cashierOutMonth = 0;
 
-  const currentMonthPrefix = new Date().toISOString().slice(0, 7);
+  const currentMonthPrefix = getLocalISODate(new Date()).slice(0, 7);
 
   expenses.forEach(e => {
-    const isCurrentMonth = e.tanggal && e.tanggal.startsWith(currentMonthPrefix);
+    const isCurrentMonth = e.tanggal && parseTxDateStr(e.tanggal).startsWith(currentMonthPrefix);
     if (isCurrentMonth) {
       if (e.tipe === 'masuk') {
         totalInMonth += (e.nominal || 0);
@@ -31569,8 +32545,8 @@ function renderExpensesTable() {
   const filtered = expenses.filter(e => {
     if (typeFilter !== 'ALL' && e.tipe !== typeFilter) return false;
     if (catFilter !== 'ALL' && e.kategori !== catFilter) return false;
-    if (startFilter && e.tanggal && e.tanggal.slice(0, 10) < startFilter) return false;
-    if (endFilter && e.tanggal && e.tanggal.slice(0, 10) > endFilter) return false;
+    if (startFilter && e.tanggal && parseTxDateStr(e.tanggal) < startFilter) return false;
+    if (endFilter && e.tanggal && parseTxDateStr(e.tanggal) > endFilter) return false;
 
     if (searchVal) {
       const matchNotes = (e.keterangan || '').toLowerCase().includes(searchVal);
@@ -31636,8 +32612,8 @@ function getFilteredExpensesList() {
   let filtered = expenses.filter(e => {
     if (typeFilter !== 'ALL' && e.tipe !== typeFilter) return false;
     if (catFilter !== 'ALL' && e.kategori !== catFilter) return false;
-    if (startFilter && e.tanggal && e.tanggal.slice(0, 10) < startFilter) return false;
-    if (endFilter && e.tanggal && e.tanggal.slice(0, 10) > endFilter) return false;
+    if (startFilter && e.tanggal && parseTxDateStr(e.tanggal) < startFilter) return false;
+    if (endFilter && e.tanggal && parseTxDateStr(e.tanggal) > endFilter) return false;
 
     if (searchVal) {
       const matchNotes = (e.keterangan || '').toLowerCase().includes(searchVal);
@@ -31867,7 +32843,7 @@ function exportExpensesToExcel() {
   const ws = XLSX.utils.aoa_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Kas Kecil');
-  XLSX.writeFile(wb, `Laporan_Kas_Kecil_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(wb, `Laporan_Kas_Kecil_${getLocalISODate(new Date()).slice(0, 10)}.xlsx`);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -32696,7 +33672,7 @@ function saveStockOpnamesLocally() {
 
 function syncStockOpnamesToCloud() {
   if (firebaseDb) {
-    firebaseDb.ref(getStorePath('stockOpnames')).set(stockOpnames).catch(err => {
+    firebaseDb.ref(getStorePath('stockOpnames')).set(JSON.parse(JSON.stringify(stockOpnames))).catch(err => {
       console.error("Gagal sinkron opname ke cloud:", err);
     });
   }
@@ -32959,7 +33935,7 @@ function exportOpnameHistoryToExcel() {
   const ws = XLSX.utils.aoa_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Riwayat Opname');
-  XLSX.writeFile(wb, `Audit_Stock_Opname_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(wb, `Audit_Stock_Opname_${getLocalISODate(new Date()).slice(0, 10)}.xlsx`);
 }
 
 
@@ -33379,12 +34355,12 @@ function printExpiredTrackerReport() {
         </td>
         <td style="padding: 7px 6px; font-family: monospace; font-size: 11px;">${escapeHtml(p.barcode || '-')}</td>
         <td style="padding: 7px 6px; font-weight: 700; color: #1e293b;">
-          <span style="background: #f1f5f9; padding: 2px 7px; border-radius: 4px; border: 1px solid #e2e8f0;">${escapeHtml(rakName)}</span>
+          ${escapeHtml(rakName)}
         </td>
         <td style="padding: 7px 6px; text-align: center; font-weight: 800; font-size: 11.5px; color: ${p.stok <= 2 ? '#dc2626' : '#0f172a'};">
           ${p.stok || 0} pcs
         </td>
-        <td style="padding: 7px 6px; font-weight: 800; font-size: 11.5px; color: #0f172a;">
+        <td style="padding: 7px 6px; font-weight: 800; font-size: 11px; color: #0f172a; white-space: nowrap;">
           ${p.tanggal_kadaluarsa}
         </td>
         <td style="padding: 7px 6px; text-align: center;">
@@ -33462,11 +34438,11 @@ function printExpiredTrackerReport() {
           <tr>
             <th style="width: 30px; text-align: center;">No</th>
             <th>Nama Produk &amp; ID</th>
-            <th style="width: 120px;">Barcode</th>
-            <th style="width: 110px;">Lokasi Rak</th>
-            <th style="width: 75px; text-align: center;">Sisa Stok</th>
-            <th style="width: 105px;">Tgl Expired</th>
-            <th style="width: 140px; text-align: center;">Status Kadaluarsa</th>
+            <th style="width: 14%;">Barcode</th>
+            <th style="width: 14%;">Lokasi Rak</th>
+            <th style="width: 9%; text-align: center;">Sisa Stok</th>
+            <th style="width: 11%;">Tgl Expired</th>
+            <th style="width: 15%; text-align: center;">Status Kadaluarsa</th>
           </tr>
         </thead>
         <tbody>
@@ -33570,7 +34546,7 @@ function exportExpiredToExcel() {
   const ws = XLSX.utils.aoa_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Expired Tracker');
-  XLSX.writeFile(wb, `Expired_Tracker_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  XLSX.writeFile(wb, `Expired_Tracker_${getLocalISODate(new Date()).slice(0, 10)}.xlsx`);
 }
 
 
@@ -33795,7 +34771,7 @@ function saveBundlesLocally() {
 
 function syncBundlesToCloud() {
   if (firebaseDb) {
-    firebaseDb.ref(getStorePath('bundles')).set(bundles).catch(err => {
+    firebaseDb.ref(getStorePath('bundles')).set(JSON.parse(JSON.stringify(bundles))).catch(err => {
       console.error("Gagal sinkron bundles ke cloud:", err);
     });
   }
@@ -33863,7 +34839,7 @@ async function addBundleToCart(bundle) {
     for (const it of bundle.items) {
       const p = products.find(x => String(x.id) === String(it.productId));
       const required = (Number(it.qty) || 1) * targetQty;
-      if (!p || p.stok < required) {
+      if (!p || cartStock(p) < required) {
         alert(`Stok komponen "${it.productName}" tidak mencukupi untuk ${targetQty} paket! (Tersisa ${p ? p.stok : 0} pcs)`);
         focusSearchInput();
         return;
@@ -34060,6 +35036,7 @@ async function checkDeviceActivationStatus() {
       if (modal) modal.style.display = 'none';
       if (res.licenseKey && !localStorage.getItem('kasir_license_key')) {
         localStorage.setItem('kasir_license_key', res.licenseKey);
+        localStorage.setItem('kasir_cloud_ikuti', String(Date.now() + 30 * 60000));
         currentLicenseKey = res.licenseKey;
       }
       return true;
@@ -34071,6 +35048,41 @@ async function checkDeviceActivationStatus() {
     console.error('Gagal memeriksa status aktivasi:', err);
     return true;
   }
+}
+
+// Cek lisensi ke cloud untuk aktivasi perangkat. Memakai permintaan HTTP biasa dengan batas waktu,
+// karena pembacaan lewat SDK Firebase menunggu tanpa batas saat tidak ada internet (tombol jadi macet).
+async function checkLicenseForActivation(licenseKey, timeoutMs = 15000) {
+  if (/[.#$\[\]\/\s]/.test(licenseKey)) {
+    return { ok: false, message: 'Kode lisensi tidak valid. Periksa lagi penulisannya (tanpa spasi atau tanda khusus).' };
+  }
+  const offlineMsg = 'Tidak bisa terhubung ke server lisensi. Aktivasi pertama perlu internet sekali saja: sambungkan WiFi atau hotspot HP, lalu coba lagi. Setelah aktif, aplikasi bisa dipakai tanpa internet.';
+  if (navigator.onLine === false) return { ok: false, message: offlineMsg };
+
+  let licData;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const url = new URL((fbConfig && fbConfig.databaseURL) || RTDB_URL);
+    url.pathname = '/licenses/' + encodeURIComponent(licenseKey) + '.json';
+    const res = await fetch(url.toString(), { signal: ctrl.signal, cache: 'no-store' });
+    if (!res.ok) return { ok: false, message: `Server lisensi sedang tidak bisa melayani (kode ${res.status}). Coba lagi beberapa saat, atau hubungi admin.` };
+    licData = await res.json();
+  } catch (err) {
+    console.warn('Gagal cek lisensi:', err);
+    return { ok: false, message: offlineMsg };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!licData || typeof licData !== 'object') {
+    return { ok: false, message: `Kode lisensi "${licenseKey}" tidak terdaftar. Periksa lagi kodenya, atau hubungi admin untuk membeli lisensi.` };
+  }
+  const expMs = licData.expired_at ? new Date(licData.expired_at).getTime() : NaN;
+  if (licData.status !== 'active' || (!isNaN(expMs) && Date.now() > expMs)) {
+    return { ok: false, message: `Lisensi "${licenseKey}" sudah kedaluwarsa atau dinonaktifkan. Hubungi admin untuk memperpanjang.` };
+  }
+  return { ok: true };
 }
 
 async function submitDeviceActivation() {
@@ -34107,30 +35119,16 @@ async function submitDeviceActivation() {
       return;
     }
 
-    // Untuk lisensi custom / berbayar: Cek ke Cloud Firebase jika ada koneksi
-    if (typeof firebase !== 'undefined' && fbConfig) {
-      try {
-        if (!firebase.apps || firebase.apps.length === 0) {
-          firebase.initializeApp(fbConfig);
-        }
-        const db = firebase.database();
-        const licSnap = await db.ref('licenses/' + licenseKey).once('value');
-        const licData = licSnap.val();
-
-        if (licData) {
-          const expDate = new Date(licData.expired_at);
-          const now = new Date();
-          if (licData.status === 'expired' || licData.status === 'suspended' || (licData.expired_at && now.getTime() > expDate.getTime())) {
-            if (errorMsg) {
-              errorMsg.textContent = `Lisensi "${licenseKey}" telah kedaluwarsa atau dinonaktifkan.`;
-              errorMsg.style.display = 'block';
-            }
-            return;
-          }
-        }
-      } catch (cloudErr) {
-        console.warn('Gagal cek cloud, melanjutkan aktivasi offline lokal:', cloudErr);
+    // Lisensi berbayar WAJIB terdaftar & aktif di cloud. Perlu internet sekali saja saat aktivasi pertama.
+    const cek = await checkLicenseForActivation(licenseKey);
+    if (!cek.ok) {
+      if (errorMsg) {
+        errorMsg.textContent = cek.message;
+        errorMsg.style.display = 'block';
+      } else {
+        alert(cek.message);
       }
+      return;
     }
 
     // Simpan lisensi ke storage desktop lokal
@@ -34213,85 +35211,138 @@ async function applyOfflinePatch() {
   }
 }
 
-// 2. Jalur Pembaruan Online (Cek ke Remote GitHub / Hosting)
+// 2. Jalur Pembaruan Online (Release GitHub)
+const REPO_RILIS = 'mohteguhh/POS-Toko-Sahil';
+const TUNDA_UPDATE_MS = 3 * 3600 * 1000; // "Nanti" = diingatkan lagi setelah 3 jam atau saat aplikasi dibuka lagi
+let rilisTerbaru = null, tundaUpdateSampai = 0, sedangUpdate = false;
+
+// > 0 jika a lebih baru daripada b (1.2.10 lebih baru daripada 1.2.9)
+function bandingVersi(a, b) {
+  const n = v => ((String(v || '').match(/\d+(\.\d+)*/) || ['0'])[0]).split('.').map(Number);
+  const x = n(a), y = n(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; }
+  return 0;
+}
+
+async function ambilRilisTerbaru() {
+  const el = document.getElementById('github-latest-release-name');
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO_RILIS}/releases/latest`, { headers: { 'Accept': 'application/vnd.github.v3+json' }, cache: 'no-store' });
+    if (res.status === 404) { if (el) el.textContent = 'Belum ada release di GitHub'; return null; }
+    if (!res.ok) throw new Error('Server pembaruan menjawab kode ' + res.status);
+    const d = await res.json();
+    if (el) el.textContent = d.name || d.tag_name || 'Tidak diketahui';
+    const file = (d.assets || []).find(a => /\.(patch|zip)$/i.test(a.name));
+    return { versi: d.tag_name || d.name || '', file: file ? { nama: file.name, url: file.browser_download_url, ukuran: file.size } : null };
+  } catch (e) {
+    if (el) el.textContent = 'Offline / tidak terhubung';
+    throw e;
+  }
+}
+const fetchLatestGithubReleaseName = () => ambilRilisTerbaru().catch(() => null);
+
+function tutupNotifUpdate(tunda) {
+  if (tunda) tundaUpdateSampai = Date.now() + TUNDA_UPDATE_MS;
+  const el = document.getElementById('notif-update');
+  if (el) el.remove();
+}
+
+// Notifikasi melayang di pojok kanan bawah. Tidak menutupi dialog pembayaran dan tidak menghentikan kasir.
+function tampilkanNotifUpdate(judul, isi, teksTombol, aksi) {
+  let el = document.getElementById('notif-update');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'notif-update'; el.setAttribute('role', 'status');
+    el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:900;width:min(340px,calc(100vw - 32px));background:var(--bg-card,#fff);color:var(--text-main,#0f172a);border:1.5px solid #ea580c;border-radius:14px;padding:0.9rem 1rem;box-shadow:0 10px 30px rgba(0,0,0,.22);font-size:0.9rem;';
+    document.body.appendChild(el);
+  }
+  el.innerHTML = `<div style="display:flex;gap:0.6rem;align-items:flex-start;"><span style="font-size:1.3rem;line-height:1.2;">🔔</span><div style="flex:1;"><b id="notif-update-judul"></b><div id="notif-update-isi" style="margin-top:0.25rem;color:var(--text-muted,#64748b);line-height:1.4;"></div></div></div>
+    <div style="display:flex;gap:0.5rem;justify-content:flex-end;margin-top:0.75rem;"><button type="button" class="btn btn-secondary btn-sm" id="notif-update-nanti">Nanti</button><button type="button" class="btn btn-primary btn-sm" id="notif-update-ya"></button></div>`;
+  el.querySelector('#notif-update-judul').textContent = judul;
+  el.querySelector('#notif-update-isi').textContent = isi;
+  el.querySelector('#notif-update-ya').textContent = teksTombol;
+  el.querySelector('#notif-update-nanti').onclick = () => { tutupNotifUpdate(true); focusSearchInput(); };
+  el.querySelector('#notif-update-ya').onclick = aksi;
+}
+
+async function cekNotifUpdate() {
+  if (sedangUpdate || Date.now() < tundaUpdateSampai || navigator.onLine === false) return;
+  try {
+    if (window.desktopAPI && window.desktopAPI.isDesktop) {
+      const r = await ambilRilisTerbaru();
+      if (sedangUpdate || !r || !r.file || !window.CURRENT_APP_VERSION || bandingVersi(r.versi, window.CURRENT_APP_VERSION) <= 0) return;
+      rilisTerbaru = r;
+      tampilkanNotifUpdate(`Versi baru ${r.versi} tersedia`, `Aplikasi ini masih v${window.CURRENT_APP_VERSION}. Segera update supaya mendapat perbaikan terbaru. Data toko tidak berubah.`, 'Update Sekarang', () => jalankanUpdate(rilisTerbaru));
+    } else if (/^https?:$/.test(location.protocol) && window.CURRENT_APP_VERSION) {
+      // Versi web: halaman yang dibiarkan terbuka cukup dimuat ulang
+      const v = await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json();
+      if (bandingVersi(v.version, window.CURRENT_APP_VERSION) > 0) tampilkanNotifUpdate(`Versi baru v${v.version} tersedia`, 'Muat ulang halaman untuk memakai versi terbaru. Isi keranjang tetap tersimpan.', 'Muat Ulang', () => location.reload());
+    }
+  } catch (e) { console.warn('[Update] belum bisa memeriksa versi baru:', e.message); }
+}
+
+// Server file Release GitHub menolak unduhan langsung dari dalam aplikasi, jadi dicoba dulu salinannya di
+// cabang "update" repo; kalau tidak ada, unduh lewat browser lalu file-nya dipilih dari aplikasi.
+async function unduhPatch(r) {
+  const sumber = [`https://raw.githubusercontent.com/${REPO_RILIS}/update/${encodeURIComponent(r.file.nama)}`, r.file.url];
+  for (const url of sumber) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const buf = await res.arrayBuffer(), b = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
+      if (b[0] === 0x50 && b[1] === 0x4b && (!r.file.ukuran || buf.byteLength === r.file.ukuran)) return buf; // file zip utuh
+    } catch (e) {}
+  }
+  return null;
+}
+
+async function jalankanUpdate(r) {
+  if (sedangUpdate || !r || !r.file) return;
+  sedangUpdate = true;
+  tutupNotifUpdate(false);
+  try {
+    if (typeof showPosToast === 'function') showPosToast(`⬇️ Mengunduh ${r.versi}...`, 'promo');
+    const buf = await unduhPatch(r);
+    if (buf) {
+      const hasil = await window.desktopAPI.applyOnlineUpdate(buf);
+      if (!hasil.success) { alert('Gagal menerapkan update: ' + hasil.error); return; }
+      if (await showAppConfirm(`Versi ${r.versi} sudah terpasang. Restart aplikasi sekarang?`, { title: 'Pembaruan Berhasil', isDanger: false, confirmClass: 'btn btn-primary', confirmText: 'Restart Sekarang', cancelText: 'Nanti' })) await window.desktopAPI.restartApp();
+      else tundaUpdateSampai = Infinity; // sudah terpasang, aktif saat aplikasi dibuka lagi
+      return;
+    }
+    if (!(await showAppConfirm(`File ${r.file.nama} akan diunduh lewat browser.\n\nSetelah unduhan selesai, kembali ke sini dan pilih file itu dari folder Downloads.`, { title: `Update ke ${r.versi}`, isDanger: false, icon: '⬇️', confirmClass: 'btn btn-primary', confirmText: 'Unduh', cancelText: 'Nanti' }))) return;
+    window.open(r.file.url, '_blank');
+    if (await showAppConfirm(`Tunggu sampai ${r.file.nama} selesai diunduh di browser, lalu klik Pilih File.`, { title: 'Pasang Update', isDanger: false, icon: '📁', confirmClass: 'btn btn-primary', confirmText: 'Pilih File', cancelText: 'Nanti' })) await applyOfflinePatch();
+  } catch (e) {
+    alert('Update belum berhasil: ' + e.message);
+  } finally {
+    sedangUpdate = false;
+    if (tundaUpdateSampai !== Infinity) tundaUpdateSampai = Date.now() + TUNDA_UPDATE_MS;
+  }
+}
+
 async function checkOnlineUpdate() {
   if (!window.desktopAPI) {
     alert('Pembaruan otomatis hanya didukung pada aplikasi desktop (.exe)!');
     return;
   }
-
-  const btn = event?.currentTarget;
+  const btn = typeof event !== 'undefined' && event ? event.currentTarget : null;
   if (btn) btn.disabled = true;
-
   try {
-    // Cek versi release terbaru via API GitHub repo
-    const res = await fetch('https://api.github.com/repos/mohteguhh/POS-Toko-Sahil/releases/latest', {
-      headers: { 'Accept': 'application/vnd.github.v3+json' }
-    });
-
-    if (res.status === 404) {
-      alert('ℹ️ Sistem Pembaruan Online:\n\nBelum ada rilis versi publik (Release) yang dipublikasikan di repositori GitHub.\n\nUntuk saat ini, Anda dapat menggunakan tombol "Pilih File Update (.patch/.zip)" untuk melakukan update offline secara langsung.');
-      return;
-    }
-
-    if (!res.ok) {
-      throw new Error('Tidak dapat menghubungi server pembaruan (Kode: ' + res.status + ')');
-    }
-    const releaseData = await res.json();
-    const releaseNameEl = document.getElementById('github-latest-release-name');
-    if (releaseNameEl) {
-      releaseNameEl.textContent = releaseData.name || releaseData.tag_name || 'Tidak diketahui';
-    }
-    const latestVersion = releaseData.tag_name || '1.0.0';
-
-    // Cari file asset berakhiran .patch atau .zip
-    const patchAsset = releaseData.assets && releaseData.assets.find(a => a.name.endsWith('.patch') || a.name.endsWith('.zip'));
-
-    if (!patchAsset) {
-      alert(`Versi saat ini sudah yang paling baru (${latestVersion}). Tidak ada file patch pembaruan.`);
-      return;
-    }
-
-    if ((await showAppConfirm(`Pembaruan versi ${latestVersion} tersedia!\nUnduh dan terapkan sekarang?`))) {
-      const downloadRes = await fetch(patchAsset.browser_download_url);
-      const arrayBuffer = await downloadRes.arrayBuffer();
-      const applyRes = await window.desktopAPI.applyOnlineUpdate(arrayBuffer);
-      if (applyRes.success) {
-        alert(applyRes.message);
-        await window.desktopAPI.restartApp();
-      } else {
-        alert('Gagal menerapkan update: ' + applyRes.error);
-      }
-    }
+    const r = await ambilRilisTerbaru();
+    if (!r) { alert('Belum ada release yang diterbitkan di GitHub.'); return; }
+    if (bandingVersi(r.versi, window.CURRENT_APP_VERSION) <= 0) { alert(`Aplikasi sudah versi terbaru (v${window.CURRENT_APP_VERSION}).`); return; }
+    if (!r.file) { alert(`Release ${r.versi} belum memiliki file patch.`); return; }
+    if (await showAppConfirm(`Versi ${r.versi} tersedia. Aplikasi ini masih v${window.CURRENT_APP_VERSION}.\n\nUpdate sekarang?`, { title: 'Pembaruan Tersedia', isDanger: false, icon: '🔔', confirmClass: 'btn btn-primary', confirmText: 'Update Sekarang' })) await jalankanUpdate(r);
   } catch (err) {
-    alert('Info Pembaruan: ' + err.message);
+    alert('Belum bisa memeriksa pembaruan: ' + err.message);
   } finally {
     if (btn) btn.disabled = false;
   }
 }
 
-async function fetchLatestGithubReleaseName() {
-  const releaseNameEl = document.getElementById('github-latest-release-name');
-  if (!releaseNameEl) return;
-
-  try {
-    const res = await fetch('https://api.github.com/repos/mohteguhh/POS-Toko-Sahil/releases/latest', {
-      headers: { 'Accept': 'application/vnd.github.v3+json' }
-    });
-    if (res.status === 404) {
-      releaseNameEl.textContent = 'Belum ada release di GitHub';
-      return;
-    }
-    if (!res.ok) {
-      releaseNameEl.textContent = 'Gagal memuat';
-      return;
-    }
-    const releaseData = await res.json();
-    releaseNameEl.textContent = releaseData.name || releaseData.tag_name || 'Tidak diketahui';
-  } catch (err) {
-    releaseNameEl.textContent = 'Offline / tidak terhubung';
-  }
-}
+setTimeout(cekNotifUpdate, 15000);           // sesaat setelah aplikasi dibuka
+setInterval(cekNotifUpdate, 30 * 60 * 1000); // lalu tiap 30 menit
+window.addEventListener('online', () => setTimeout(cekNotifUpdate, 5000));
 
 // Jalankan integrasi desktop saat dokumen selesai dimuat
 if (document.readyState === 'loading') {
@@ -34954,6 +36005,7 @@ window.addJpgButtonToPreviewWindow = addJpgButtonToPreviewWindow;
 // FITUR BARU: JENDELA PRATINJAU CETAK LABEL (MASSAL & TUNGGAL) + SIMPAN JPG
 // =========================================================================
 function openLabelPrintPreviewWindow(mode = 'bulk') {
+  if (kertasLabel() === 'lembar' && !ukuranStiker()) { bukaAturStiker(); return; }
   let labelType = 'shelf';
   let qtyList = [];
   let gapVal = 0.5;
@@ -35007,7 +36059,7 @@ function openLabelPrintPreviewWindow(mode = 'bulk') {
   let labelsHtml = '';
   qtyList.forEach(item => {
     for (let i = 0; i < item.qty; i++) {
-      labelsHtml += buildLabelHTML(item.prod, labelType, { showRack });
+      labelsHtml += buildLabelHTML(item.prod, labelType, { showRack }) + '<!--L-->';
     }
   });
 
@@ -35017,134 +36069,7 @@ function openLabelPrintPreviewWindow(mode = 'bulk') {
     return;
   }
 
-  const docHtml = `
-    <!DOCTYPE html>
-    <html lang="id">
-    <head>
-      <meta charset="UTF-8">
-      <title>Pratinjau_Label_Harga_${Date.now()}</title>
-      <style>
-        @page {
-          size: auto portrait;
-          margin: 0;
-        }
-        body {
-          margin: 0;
-          padding: 0;
-          background: #f8fafc;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-        }
-        .preview-toolbar {
-          position: sticky;
-          top: 0;
-          background: #ffffff;
-          padding: 12px 20px;
-          border-bottom: 1.5px solid #e2e8f0;
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          box-shadow: 0 4px 6px -1px rgba(0,0,0,0.06);
-          z-index: 1000;
-        }
-        .preview-toolbar .btn {
-          padding: 8px 18px;
-          font-size: 13px;
-          font-weight: 700;
-          border-radius: 8px;
-          cursor: pointer;
-          border: none;
-          transition: 0.15s;
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-        }
-        .btn-print {
-          background: #ea580c;
-          color: white;
-        }
-        .btn-print:hover { background: #c2410c; }
-        .btn-jpg {
-          background: #0284c7;
-          color: white;
-          margin-left: 8px;
-        }
-        .btn-jpg:hover { background: #0369a1; }
-        .btn-close {
-          background: #64748b;
-          color: white;
-          margin-left: 8px;
-        }
-        .btn-close:hover { background: #475569; }
-        .labels-preview-canvas {
-          padding-top: ${Math.max(0, mtVal)}mm;
-          padding-left: ${Math.max(0, mlVal)}mm;
-          display: flex;
-          flex-wrap: wrap;
-          align-content: flex-start !important;
-          align-items: flex-start !important;
-          justify-content: flex-start;
-          gap: ${effectiveGap}mm;
-          background: #ffffff;
-          box-sizing: border-box;
-          height: auto !important;
-          min-height: 0 !important;
-        }
-        .label-item-print {
-          border: 1px dashed #cbd5e1;
-          box-sizing: border-box;
-          page-break-inside: avoid;
-          break-inside: avoid;
-          text-align: center;
-          background: white;
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          overflow: hidden;
-          margin-top: ${mtMargin}mm !important;
-          margin-bottom: ${mbMargin}mm !important;
-          margin-left: ${mlMargin}mm !important;
-          margin-right: ${mrMargin}mm !important;
-        }
-        .label-item-print.product-label {
-          width: ${productLabelSettings.width || 50}mm;
-          height: ${productLabelSettings.height || 30}mm;
-          font-size: 8pt;
-        }
-        .label-item-print.shelf-label {
-          width: ${labelSettings.width || 60}mm;
-          height: ${labelSettings.height || 30}mm;
-          font-size: 10pt;
-          border: 2px solid #000;
-        }
-        .label-store { font-size: 8pt; font-weight: 700; text-transform: uppercase; color: #475569; }
-        .label-name { font-weight: 800; color: #000; margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
-        .label-price { font-weight: 900; font-size: 14pt; color: #000; }
-        .label-barcode-svg { max-width: 90%; }
-        .label-barcode-text { font-family: monospace; font-size: 8pt; }
-        @media print {
-          .preview-toolbar { display: none !important; }
-          body { background: white !important; }
-          .labels-preview-canvas { padding: 0 !important; }
-        }
-      </style>
-      <script src="lib/html2canvas.min.js"></script>
-    </head>
-    <body>
-      <div class="preview-toolbar">
-        <div>
-          <strong style="font-size: 15px; color: #1e293b;">🏷️ Pratinjau Cetak Label Harga & Barcode</strong>
-          <span style="font-size: 12px; color: #64748b; margin-left: 8px;">(${qtyList.length} jenis produk)</span>
-        </div>
-        <div>
-          <button class="btn btn-print" onclick="window.print()">🖨️ Cetak Dokumen</button>
-          <button class="btn btn-jpg" onclick="downloadLabelsAsJPG()">🖼️ Simpan JPG</button>
-          <button class="btn btn-close" onclick="window.close()">✕ Tutup</button>
-        </div>
-      </div>
-      <div class="labels-preview-canvas" id="labels-canvas">
-        ${labelsHtml}
-      </div>
+  const skrip = `
       <script>
         function downloadLabelsAsJPG() {
           const btn = document.querySelector('.btn-jpg');
@@ -35163,10 +36088,12 @@ function openLabelPrintPreviewWindow(mode = 'bulk') {
             if (btn) { btn.innerHTML = '🖼️ Simpan JPG'; btn.disabled = false; }
           });
         }
-      </script>
-    </body>
-    </html>
-  `;
+      </script>`;
+  const docHtml = dokumenLabel({
+    judul: `Pratinjau_Label_Harga_${Date.now()}`, labelsHtml, gapVal, mtVal, mlVal, skrip, mulai: mulaiStiker(mode),
+    jumlah: qtyList.reduce((a, x) => a + x.qty, 0), tinggi: Number((labelType === 'product' ? productLabelSettings : labelSettings).height) || 30,
+    toolbar: `<button class="btn" style="background:#ea580c" onclick="window.print()">🖨️ Cetak</button><button class="btn btn-jpg" style="background:#0284c7" onclick="downloadLabelsAsJPG()">🖼️ Simpan JPG</button><button class="btn" style="background:#64748b" onclick="window.close()">✕ Tutup</button>`
+  });
 
   previewWin.document.open();
   previewWin.document.write(docHtml);

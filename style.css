@@ -1471,17 +1471,13 @@ svg.icon-empty, [data-lucide].icon-empty, svg.lucide.icon-empty {
   cursor: pointer;
   border-bottom: 1px solid var(--bg-app);
 }
-.floating-item:hover, .floating-item.selected {
+.floating-item.selected {
   background-color: var(--color-primary);
   color: #ffffff;
 }
-.floating-item:hover .floating-item-name,
 .floating-item.selected .floating-item-name,
-.floating-item:hover .floating-item-price,
 .floating-item.selected .floating-item-price,
-.floating-item:hover .floating-item-stock,
 .floating-item.selected .floating-item-stock,
-.floating-item:hover .badge-sell-price,
 .floating-item.selected .badge-sell-price {
   color: #ffffff !important;
 }
@@ -1534,21 +1530,21 @@ svg.icon-empty, [data-lucide].icon-empty, svg.lucide.icon-empty {
   border-radius: 4px;
   cursor: pointer;
 }
-.floating-item:hover .badge-buy-price,
 .floating-item.selected .badge-buy-price,
-.floating-item:hover .badge-box-price,
 .floating-item.selected .badge-box-price,
-.floating-item:hover .badge-grosir-price,
 .floating-item.selected .badge-grosir-price,
-.floating-item:hover .badge-promo-buyget,
 .floating-item.selected .badge-promo-buyget {
   color: #ffffff !important;
   background: rgba(255, 255, 255, 0.25) !important;
 }
-.floating-item:hover .btn-box-add,
 .floating-item.selected .btn-box-add {
   background: #ffffff !important;
   color: var(--color-primary) !important;
+}
+
+/* Kursor mouse: abu-abu tipis saja, supaya tidak tertukar dengan barang yang sedang dipilih (oranye) */
+.floating-item:hover:not(.selected) {
+  background-color: rgba(100, 116, 139, 0.12);
 }
 
 /* ─── STYLING KHUSUS PAKET BUNDLING PADA DROPDOWN PENCARIAN ─── */
@@ -1607,34 +1603,31 @@ svg.icon-empty, [data-lucide].icon-empty, svg.lucide.icon-empty {
   font-weight: 600;
 }
 
-/* Saat di-hover atau aktif dipilih keyboard */
-.floating-item.floating-item-bundle:hover,
+/* Paket: kursor mouse cukup sedikit lebih gelap, oranye hanya saat dipilih keyboard */
+.floating-item.floating-item-bundle:hover:not(.selected) {
+  background-color: #ffedd5;
+}
 .floating-item.floating-item-bundle.selected {
   background-color: #ea580c !important;
   color: #ffffff !important;
   border-left-color: #ffffff !important;
 }
-.floating-item.floating-item-bundle:hover .bundle-float-title,
 .floating-item.floating-item-bundle.selected .bundle-float-title {
   color: #ffffff !important;
   text-shadow: 0 1px 2px rgba(0,0,0,0.15);
 }
-.floating-item.floating-item-bundle:hover .bundle-float-tag,
 .floating-item.floating-item-bundle.selected .bundle-float-tag {
   background: rgba(255, 255, 255, 0.25) !important;
   color: #ffffff !important;
   border-color: rgba(255, 255, 255, 0.4) !important;
 }
-.floating-item.floating-item-bundle:hover .bundle-float-comp,
 .floating-item.floating-item-bundle.selected .bundle-float-comp {
   color: rgba(255, 255, 255, 0.95) !important;
 }
-.floating-item.floating-item-bundle:hover .bundle-float-price,
 .floating-item.floating-item-bundle.selected .bundle-float-price {
   background: #ffffff !important;
   color: #ea580c !important;
 }
-.floating-item.floating-item-bundle:hover .bundle-float-normal,
 .floating-item.floating-item-bundle.selected .bundle-float-normal {
   color: rgba(255, 255, 255, 0.75) !important;
 }
@@ -1759,7 +1752,7 @@ svg.icon-empty, [data-lucide].icon-empty, svg.lucide.icon-empty {
   justify-content: space-between;
   align-items: center;
   background-color: var(--bg-surface-elevated);
-  padding: 0.85rem 1rem;
+  padding: 0.5rem 0.85rem;
   border-radius: var(--border-radius-sm);
   border: 1px solid var(--border-color);
   transition: all 0.2s ease;
@@ -1773,6 +1766,9 @@ svg.icon-empty, [data-lucide].icon-empty, svg.lucide.icon-empty {
 .cart-item-selected .cart-item-price {
   color: #ffffff !important;
 }
+.cart-item-selected .remove-item-btn {
+  color: #ffffff !important;
+}
 .cart-item-selected .cart-item-unit-price {
   color: #fef08a !important;
 }
@@ -1781,11 +1777,13 @@ svg.icon-empty, [data-lucide].icon-empty, svg.lucide.icon-empty {
 }
 .cart-item-name {
   font-weight: 700;
-  font-size: 1.35rem;
+  font-size: 1.125rem;
+  line-height: 1.3;
   color: var(--text-main);
 }
 .cart-item-price {
-  font-size: 1.15rem;
+  font-size: 1rem;
+  line-height: 1.3;
   color: var(--color-primary);
   font-weight: 700;
 }
@@ -3954,8 +3952,7 @@ body.print-format-html #receipt-text-content {
 @media print {
   /* Hilangkan margin kertas printer default agar hasil cetak thermal mepet kiri */
   @page {
-    margin: 0 !important;
-    padding: 0 !important;
+    margin: 0;
     size: auto;
   }
 
@@ -4076,7 +4073,7 @@ body.print-format-html #receipt-text-content {
 
   /* Print overrides for HTML graphic receipt */
   #receipt-modal #receipt-html-content {
-    width: var(--receipt-paper-width, 58mm) !important;
+    width: var(--receipt-area-cetak, 48mm) !important; /* area yang bisa dicetak, bukan lebar kertas */
     max-width: 100% !important;
     margin: 0 !important;
     padding: 0 0 0 var(--print-text-padding-left, 0mm) !important;
@@ -4764,6 +4761,10 @@ body.print-format-html #receipt-text-content {
   page-break-inside: avoid;
   margin: var(--label-margin, 0);
 }
+
+/* Nama produk tidak boleh terjepit/terpotong oleh baris lain */
+.label-item-print { line-height: 1.15; }
+.label-item-print > * { flex-shrink: 0; }
 
 /* Style for Product Label: size set dynamically from settings */
 .label-item-print.product-label {
@@ -6526,4 +6527,47 @@ body.print-landscape {
   min-height: 0;
   margin-top: auto !important;
   padding-top: 0.35rem;
+}
+
+/* Kartu barang di formulir nota sales: selalu selebar formulir, juga di HP */
+#delivery-items-table, #delivery-items-table tbody, #delivery-items-table tr, #delivery-items-table td {
+  display: block !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  white-space: normal !important;
+  background: transparent !important;
+}
+
+/* ─── FORMULIR PENERIMAAN NOTA ─── */
+.nota-langkah { display: flex; align-items: center; gap: 0.55rem; margin: 0 0 0.65rem; font-size: 1rem; font-weight: 700; color: var(--text-main); }
+.nota-langkah > span { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; background: var(--color-primary); color: #fff; font-size: 0.82rem; }
+.nota-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.6rem; align-items: end; }
+.nota-form .nota-grid > label, .nota-form .nota-grid > div { display: block; min-width: 0; margin: 0; }
+.nota-form .nota-grid > label > span:first-child, .nota-form .nota-grid > div > span:first-child { display: block; font-size: 0.78rem; font-weight: 600; color: var(--text-muted); margin-bottom: 0.25rem; }
+.nota-form input:not([type="checkbox"]):not([type="file"]), .nota-form select { width: 100%; height: 42px; box-sizing: border-box; padding: 0.45rem 0.65rem; border: 1.5px solid var(--border-color); border-radius: 8px; background: var(--bg-surface); color: var(--text-main); font-size: 0.95rem; font-weight: 600; }
+.nota-gabung { display: flex !important; }
+.nota-gabung > * { min-width: 0; }
+.nota-form .nota-gabung > :first-child:not(label) { flex: 1 1 0; width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.nota-form .nota-gabung > select:last-child { flex: 0 0 48%; width: auto; border-left: none; border-top-left-radius: 0; border-bottom-left-radius: 0; background: var(--bg-surface-elevated); }
+.nota-bayar { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin-bottom: 0.75rem; }
+.nota-bayar button { padding: 0.7rem; border: 2px solid var(--border-color); border-radius: 12px; background: var(--bg-surface); color: var(--text-main); cursor: pointer; font-family: inherit; }
+.nota-bayar button b { display: block; font-size: 0.98rem; }
+.nota-bayar button small { color: var(--text-muted); font-size: 0.78rem; }
+.nota-bayar button.dipilih { border-color: var(--color-primary); background: rgba(234, 88, 12, 0.08); }
+.nota-lain { border: 1px solid var(--border-color); border-radius: 10px; padding: 0.7rem 0.85rem; }
+.nota-lain > summary { cursor: pointer; font-weight: 700; font-size: 0.88rem; }
+.nota-lain > summary span { color: var(--color-primary); font-weight: 600; }
+.nota-lain[open] > summary { margin-bottom: 0.75rem; }
+.nota-lain > .nota-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.kartu-barang-nota { border: 1.5px solid var(--border-color); border-radius: 12px; padding: 0.75rem; background: var(--bg-surface); }
+.kartu-barang-nota .nota-grid { grid-template-columns: 0.8fr 1fr 2fr 0.8fr; }
+.nota-hasil { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 1rem; margin-top: 0.6rem; padding: 0.5rem 0.7rem; border-radius: 8px; background: rgba(2, 132, 199, 0.07); font-size: 0.85rem; }
+.nota-tambahan { margin-top: 0.5rem; }
+.nota-tambahan > summary { cursor: pointer; font-size: 0.82rem; font-weight: 600; color: #0369a1; }
+.kartu-barang-nota .nota-tambahan .nota-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 0.5rem; }
+@media (max-width: 640px) {
+  .nota-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kartu-barang-nota .nota-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kartu-barang-nota .nota-grid .nota-harga { grid-column: 1 / -1; }
+  .nota-lain > .nota-grid { grid-template-columns: minmax(0, 1fr); }
 }
