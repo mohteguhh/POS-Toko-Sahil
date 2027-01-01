@@ -1,6 +1,6 @@
 {
-  "version": "1.2.5",
-  "releaseName": "v1.2.5",
-  "releasedAt": "2026-12-31",
-  "description": "Fitur shift, PIN, dan serah terima uang diperbaiki. Edit nota sales tidak lagi mengubah stok yang sudah terjual, anggota bernama sama tidak tertukar, izin edit transaksi terpisah, label dan struk lebih rapi. Penerimaan nota menghitung diskon, borongan, dan modal per pcs otomatis, serta input sales massal dari Excel."
+  "version": "1.2.6",
+  "releaseName": "v1.2.6",
+  "releasedAt": "2027-01-01",
+  "description": "Nominal kembalian tampil besar di atas dialog nota setelah pembayaran. Saat dialog pembayaran dibuka, kursor langsung ke uang diterima walau fitur pelanggan aktif. Kasir bisa diizinkan dibuka di beberapa tab."
 }

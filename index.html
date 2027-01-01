@@ -4181,6 +4181,11 @@
   </div>
 
   <div class="modal-overlay" id="receipt-modal" style="display: none;" onclick="if (event.target === this) closeReceiptModal()">
+    <div id="kembalian-nota" class="no-print" role="status">
+      <span id="kembalian-nota-judul">Kembalian</span>
+      <strong id="kembalian-nota-nominal">Rp 0</strong>
+      <span id="kembalian-nota-rincian"></span>
+    </div>
     <div class="receipt-card" id="receipt-card-print" style="position: relative;">
       <!-- Tombol Tutup Silang di Sudut Kanan Atas Nota -->
       <button type="button" class="no-print" onclick="closeReceiptModal()" title="Tutup Nota (Esc)" style="position: absolute; right: 12px; top: 12px; background: rgba(0,0,0,0.06); border: none; width: 28px; height: 28px; border-radius: 50%; font-size: 1.1rem; line-height: 1; cursor: pointer; color: #64748b; display: flex; align-items: center; justify-content: center; z-index: 10;">&times;</button>

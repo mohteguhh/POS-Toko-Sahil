@@ -11305,17 +11305,8 @@ function openPaymentModal() {
   const payModal = document.getElementById('payment-modal');
   if (payModal) { payModal.style.display = 'flex'; payModal.classList.add('active'); }
   if (editKasir) isiPembayaranDariTransaksiLama();
-  setTimeout(() => {
-    if (appConfig.customerMode) {
-      const custInput = document.getElementById('customer-name-input');
-      if (custInput) {
-        custInput.focus();
-        custInput.select();
-      }
-    } else {
-      cashInput.focus();
-    }
-  }, 120);
+  // Kursor selalu ke uang diterima; kolom pelanggan diklik sendiri oleh kasir
+  setTimeout(() => { cashInput.focus(); cashInput.select(); }, 120);
 }
 
 function onReplaceWithCashChange() {
@@ -12069,6 +12060,7 @@ async function processCheckout() {
 
   // 4. Tampilkan struk — diprioritaskan tampil dulu sebelum pekerjaan berat lainnya
   showReceipt(transaction, lastCart);
+  tampilkanKembalianNota(transaction);
 
   // 5. Pekerjaan berat (render tabel, analitik, banner, Firebase) dijalankan di background
   //    agar struk langsung muncul tanpa jeda
@@ -12475,8 +12467,24 @@ function generatePlainTextReceipt(tx, items) {
   return text;
 }
 
+// Kembalian besar di atas dialog nota, hanya setelah pembayaran selesai (tidak ikut tercetak)
+function tampilkanKembalianNota(tx) {
+  const el = document.getElementById('kembalian-nota');
+  const modal = document.getElementById('receipt-modal');
+  if (!el || !modal) return;
+  modal.classList.toggle('ada-kembalian', !!tx);
+  if (!tx) return;
+  const kembali = Number(tx.kembalian) || 0, hutang = Number(tx.sisa_piutang) || 0, bayar = Number(tx.bayar) || 0;
+  const tunai = (tx.metode_pembayaran || 'Tunai') === 'Tunai';
+  el.className = 'no-print ' + (kembali > 0 ? 'ada' : hutang > 0 ? 'hutang' : 'pas');
+  document.getElementById('kembalian-nota-judul').textContent = kembali > 0 ? 'Kembalian' : hutang > 0 ? 'Sisa hutang' : 'Tidak ada kembalian';
+  document.getElementById('kembalian-nota-nominal').textContent = `Rp ${formatRupiah(kembali > 0 ? kembali : hutang)}`;
+  document.getElementById('kembalian-nota-rincian').textContent = `Total Rp ${formatRupiah(tx.total)}  •  ${tunai ? 'Uang' : tx.metode_pembayaran} Rp ${formatRupiah(bayar)}`;
+}
+
 // Tampilkan Struk Belanja
 function showReceipt(tx, items) {
+  tampilkanKembalianNota(null);
   currentActiveReceiptTx = tx;
   currentActiveReceiptItems = items || tx.items || [];
 

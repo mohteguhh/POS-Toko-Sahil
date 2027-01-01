@@ -2864,6 +2864,28 @@ tr:hover td {
   max-height: 90vh;
   overflow-y: auto;
 }
+#receipt-modal .modal-actions { padding-bottom: 0.6rem; }
+/* Kembalian besar yang selalu terlihat di atas dialog nota */
+#kembalian-nota { display: none; }
+#receipt-modal.ada-kembalian { padding-top: 7.5rem; }
+#receipt-modal.ada-kembalian .receipt-card { max-height: calc(100vh - 8.5rem) !important; }
+#receipt-modal.ada-kembalian #kembalian-nota {
+  position: absolute; top: 0; left: 0; right: 0; height: 6.5rem; padding: 0 1.25rem;
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; align-content: center; column-gap: 1.25rem;
+  color: #fff; background: #15803d; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+#receipt-modal.ada-kembalian #kembalian-nota.pas { background: #334155; }
+#receipt-modal.ada-kembalian #kembalian-nota.hutang { background: #b91c1c; }
+#kembalian-nota-judul { font-size: 1.4rem; font-weight: 700; }
+#kembalian-nota-nominal { font-size: 3.2rem; font-weight: 800; line-height: 1.1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#kembalian-nota.pas #kembalian-nota-nominal { display: none; }
+#kembalian-nota-rincian { font-size: 1rem; font-weight: 600; }
+@media (max-width: 720px) {
+  #kembalian-nota-judul { font-size: 1rem; }
+  #kembalian-nota-nominal { font-size: 2.2rem; }
+  #kembalian-nota-rincian { font-size: 0.85rem; flex-basis: 100%; text-align: center; }
+}
+
 .receipt-logo-img {
   height: 72px; /* Diperbesar */
   max-width: 160px;
