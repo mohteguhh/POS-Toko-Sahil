@@ -466,11 +466,27 @@ function getCustomerMonthlyVoucherStats(customer, monthKey = getCurrentMonthKey(
   return { quota, used, remaining, eligible: true };
 }
 
+// Cloud tidak menyimpan daftar kosong. Tanda "sudah kosong" membuat komputer lain tahu bahwa catatan terakhir memang dihapus
+function kirimDaftar(nama, daftar, tambahan = {}) {
+  const kosong = !daftar.length;
+  return firebaseDb.ref('/').update({ [getStorePath(nama)]: kosong ? null : JSON.parse(JSON.stringify(daftar)), [getStorePath('settings/daftarKosong/' + nama)]: kosong ? new Date().toISOString() : null, ...tambahan });
+}
+async function isiDaftarCloud(nama, data, lokal) {
+  if (data) return (Array.isArray(data) ? data : Object.values(data)).filter(Boolean);
+  if (!lokal.length) return null;
+  const t = await firebaseDb.ref(getStorePath('settings/daftarKosong/' + nama)).once('value').catch(() => null);
+  return t && t.val() ? [] : null;
+}
+
+// Nomor nota yang sudah dihapus, supaya komputer lain tidak mengunggahnya kembali
+let notaDihapus = new Set(safeJsonParse('kasir_nota_dihapus', []));
+const simpanNotaDihapus = () => localStorage.setItem('kasir_nota_dihapus', JSON.stringify([...notaDihapus]));
+
 function saveCustomVouchersLocally() {
   localStorage.setItem('kasir_custom_vouchers', JSON.stringify(customVouchers));
   if (firebaseDb && typeof getStorePath === 'function') {
     try {
-      firebaseDb.ref(getStorePath('customVouchers')).set(JSON.parse(JSON.stringify(customVouchers))).catch(err => {
+      kirimDaftar('customVouchers', customVouchers).catch(err => {
         console.warn('⚠️ Gagal sync customVouchers ke cloud:', err.message);
       });
     } catch (e) {
@@ -2940,10 +2956,10 @@ function setupDatabaseListeners() {
 
   // ─── LISTENER REKANAN SALES ───────────────────────────────────────────────
   const salesRef = firebaseDb.ref(getStorePath('salesList'));
-  const salesCallback = snapshot => {
-    const data = snapshot.val();
+  const salesCallback = async snapshot => {
+    const data = await isiDaftarCloud('salesList', snapshot.val(), salesList);
     if (data) {
-      salesList = Array.isArray(data) ? data : Object.values(data);
+      salesList = data;
       localStorage.setItem('kasir_sales_list', JSON.stringify(salesList));
       if (typeof renderSalesTable === 'function') renderSalesTable();
     }
@@ -2953,42 +2969,37 @@ function setupDatabaseListeners() {
 
   // ─── LISTENER NOTA KIRIM / PEMBELIAN SALES ────────────────────────────────
   const salesDelivRef = firebaseDb.ref(getStorePath('salesDeliveries'));
-  const salesDelivCallback = snapshot => {
+  const notaDihapusRef = firebaseDb.ref(getStorePath('settings/notaDihapus'));
+  const notaDihapusCallback = snapshot => {
+    notaDihapus = new Set(Object.keys(snapshot.val() || {}));
+    simpanNotaDihapus();
+    if (!salesDeliveries.some(d => d && notaDihapus.has(d.id))) return;
+    salesDeliveries = salesDeliveries.filter(d => d && !notaDihapus.has(d.id));
+    localStorage.setItem('kasir_sales_deliveries', JSON.stringify(salesDeliveries));
+    if (typeof renderSalesDeliveriesTable === 'function') renderSalesDeliveriesTable();
+    if (typeof renderSalesRekapView === 'function') renderSalesRekapView();
+  };
+  notaDihapusRef.on('value', notaDihapusCallback, err => console.error('❌ RTDB Nota Dihapus Error:', err.message));
+  fbUnsubscribes.push(() => notaDihapusRef.off('value', notaDihapusCallback));
+
+  const salesDelivCallback = async snapshot => {
     const data = snapshot.val();
-    const cloudDelivs = data ? (Array.isArray(data) ? data : Object.values(data)) : [];
-    
-    // Auto-merge: gabungkan kiriman dari cloud + kiriman lokal offline yang belum diupload
-    const delivMap = new Map();
-    const localDelivsToUpload = [];
+    const cloudDelivs = (data ? (Array.isArray(data) ? data : Object.values(data)) : []).filter(d => d && d.id);
+    const diCloud = new Set(cloudDelivs.map(d => d.id));
+    const hanyaLokal = () => (Array.isArray(salesDeliveries) ? salesDeliveries : []).filter(d => d && d.id && !diCloud.has(d.id));
 
-    cloudDelivs.forEach(d => {
-      if (d && d.id) delivMap.set(d.id, d);
-    });
-
-    let currentLocalDelivs = Array.isArray(salesDeliveries) ? salesDeliveries : [];
-    if (currentLocalDelivs.length === 0) {
-      try {
-        const stored = localStorage.getItem('kasir_sales_deliveries');
-        if (stored) currentLocalDelivs = JSON.parse(stored);
-      } catch (e) {}
+    // Nota yang hanya ada di sini: dibuat saat internet mati (harus diunggah), atau sudah dihapus dari komputer lain (harus ikut hilang)
+    let pasti = true;
+    if (hanyaLokal().length) {
+      const t = await firebaseDb.ref(getStorePath('settings/notaDihapus')).once('value').catch(() => null);
+      if (t) { notaDihapus = new Set(Object.keys(t.val() || {})); simpanNotaDihapus(); } else pasti = false;
     }
-
-    if (Array.isArray(currentLocalDelivs)) {
-      currentLocalDelivs.forEach(ld => {
-        if (!ld || !ld.id) return;
-        if (!delivMap.has(ld.id)) {
-          delivMap.set(ld.id, ld);
-          localDelivsToUpload.push(ld);
-        }
-      });
-    }
-
-    const mergedDelivs = Array.from(delivMap.values());
-    salesDeliveries = mergedDelivs;
+    const perluUnggah = hanyaLokal().filter(d => !notaDihapus.has(d.id));
+    salesDeliveries = [...cloudDelivs.filter(d => !notaDihapus.has(d.id)), ...perluUnggah];
     localStorage.setItem('kasir_sales_deliveries', JSON.stringify(salesDeliveries));
 
-    if (localDelivsToUpload.length > 0) {
-      console.log(`🚀 [Auto-Merge] Mengunggah ${localDelivsToUpload.length} sales deliveries lokal ke cloud...`);
+    if (pasti && perluUnggah.length > 0) {
+      console.log(`🚀 [Auto-Merge] Mengunggah ${perluUnggah.length} sales deliveries lokal ke cloud...`);
       firebaseDb.ref(getStorePath('salesDeliveries')).set(JSON.parse(JSON.stringify(salesDeliveries))).catch(err => {
         console.warn('Gagal sync merged deliveries:', err);
       });
@@ -3002,10 +3013,10 @@ function setupDatabaseListeners() {
 
   // ─── LISTENER RETUR SALES ─────────────────────────────────────────────────
   const salesReturnRef = firebaseDb.ref(getStorePath('salesReturns'));
-  const salesReturnCallback = snapshot => {
-    const data = snapshot.val();
+  const salesReturnCallback = async snapshot => {
+    const data = await isiDaftarCloud('salesReturns', snapshot.val(), salesReturns);
     if (data) {
-      salesReturns = Array.isArray(data) ? data : Object.values(data);
+      salesReturns = data;
       localStorage.setItem('kasir_sales_returns', JSON.stringify(salesReturns));
       if (typeof renderSalesReturnsTable === 'function') renderSalesReturnsTable();
     }
@@ -3066,10 +3077,10 @@ function setupDatabaseListeners() {
 
   // ─── LISTENER BIAYA OPERASIONAL & KAS KECIL ──────────────────────────────
   const expensesRef = firebaseDb.ref(getStorePath('expenses'));
-  const expensesCallback = snapshot => {
-    const data = snapshot.val();
+  const expensesCallback = async snapshot => {
+    const data = await isiDaftarCloud('expenses', snapshot.val(), expenses);
     if (data) {
-      expenses = Array.isArray(data) ? data : Object.values(data);
+      expenses = data;
       localStorage.setItem('kasir_expenses', JSON.stringify(expenses));
       if (typeof renderExpensesTable === 'function') renderExpensesTable();
       if (typeof updateAnalytics === 'function') updateAnalytics();
@@ -3080,10 +3091,10 @@ function setupDatabaseListeners() {
 
   // ─── LISTENER RIWAYAT STOCK OPNAME ─────────────────────────────────────────
   const opnameRef = firebaseDb.ref(getStorePath('stockOpnames'));
-  const opnameCallback = snapshot => {
-    const data = snapshot.val();
+  const opnameCallback = async snapshot => {
+    const data = await isiDaftarCloud('stockOpnames', snapshot.val(), stockOpnames);
     if (data) {
-      stockOpnames = Array.isArray(data) ? data : Object.values(data);
+      stockOpnames = data;
       localStorage.setItem('kasir_stock_opnames', JSON.stringify(stockOpnames));
       if (typeof renderStockOpnameHistoryTable === 'function') renderStockOpnameHistoryTable();
     }
@@ -3093,10 +3104,10 @@ function setupDatabaseListeners() {
 
   // ─── LISTENER PAKET BUNDLING ──────────────────────────────────────────────
   const bundlesRef = firebaseDb.ref(getStorePath('bundles'));
-  const bundlesCallback = snapshot => {
-    const data = snapshot.val();
+  const bundlesCallback = async snapshot => {
+    const data = await isiDaftarCloud('bundles', snapshot.val(), bundles);
     if (data) {
-      bundles = Array.isArray(data) ? data : Object.values(data);
+      bundles = data;
       localStorage.setItem('kasir_bundles', JSON.stringify(bundles));
       if (typeof renderBundlesTable === 'function') renderBundlesTable();
     }
@@ -3166,10 +3177,11 @@ function setupDatabaseListeners() {
   labelsRef.on('value', labelsCallback, err => console.error('❌ RTDB Label Settings Error:', err.message));
   // ─── LISTENER ALOKASI VOUCHER CUSTOM ANGGOTA ──────────────────────────────
   const vouchersRef = firebaseDb.ref(getStorePath('customVouchers'));
-  const vouchersCallback = snapshot => {
-    const data = snapshot.val();
-    if (data !== null && data !== undefined) {
-      customVouchers = Array.isArray(data) ? data : Object.values(data);
+  const vouchersCallback = async snapshot => {
+    const data = await isiDaftarCloud('customVouchers', snapshot.val(), customVouchers);
+    if (data) {
+      customVouchers = data;
+      if (voucherSedangDiedit === null && dialogTampil('kelola-voucher-modal')) gambarKelolaVoucher();
       localStorage.setItem('kasir_custom_vouchers', JSON.stringify(customVouchers));
       if (typeof renderCustomersTable === 'function') renderCustomersTable();
       if (typeof renderEditMemberVouchersList === 'function') renderEditMemberVouchersList();
@@ -4178,6 +4190,12 @@ async function importFullDatabaseJSON(event) {
       }
       if (Array.isArray(d.salesDeliveries)) {
         salesDeliveries = d.salesDeliveries;
+        const pulih = salesDeliveries.filter(x => x && notaDihapus.has(x.id)).map(x => x.id); // nota di cadangan boleh muncul lagi
+        if (pulih.length) {
+          pulih.forEach(id => notaDihapus.delete(id));
+          simpanNotaDihapus();
+          if (firebaseDb) firebaseDb.ref('/').update(Object.fromEntries(pulih.map(id => [getStorePath('settings/notaDihapus/' + id), null]))).catch(() => {});
+        }
         localStorage.setItem('kasir_sales_deliveries', JSON.stringify(salesDeliveries));
       }
       if (Array.isArray(d.salesReturns)) {
@@ -23589,6 +23607,131 @@ async function batalkanUploadHutang() {
   alert(`✅ Upload dibatalkan. ${hapus.size} hutang dihapus.` + (sisa ? `\n${sisa} tidak dihapus karena sudah dibayar, diedit, atau sudah dihapus.` : '') + (t.anggota && t.anggota.length ? '\nAnggota baru yang ikut dibuat tetap ada.' : ''));
 }
 
+// ─── KELOLA VOUCHER: LIHAT, EDIT, DAN HAPUS SATU VOUCHER UNTUK SEMUA PENERIMANYA ───
+const KUNCI_HAPUS_VOUCHER = 'kasir_voucher_terakhir_dihapus';
+let voucherSedangDiedit = null;
+const sudahDipakai = a => !!a && a.status === 'sudah_diambil';
+const batasVoucher = v => v.tipeKadaluarsa === 'tanpa_kadaluarsa' || !v.tanggalKadaluarsa ? '' : String(v.tanggalKadaluarsa).slice(0, 10);
+
+function bukaKelolaVoucher() {
+  const m = document.getElementById('kelola-voucher-modal');
+  if (!m) return;
+  voucherSedangDiedit = null;
+  m.style.display = 'flex'; m.classList.add('active');
+  gambarKelolaVoucher();
+}
+function tutupKelolaVoucher() {
+  const m = document.getElementById('kelola-voucher-modal');
+  voucherSedangDiedit = null;
+  if (m) { m.style.display = 'none'; m.classList.remove('active'); }
+}
+
+function gambarKelolaVoucher() {
+  const wadah = document.getElementById('kelola-voucher-daftar');
+  if (!wadah) return;
+  const t = safeJsonParse(KUNCI_HAPUS_VOUCHER, null), balik = document.getElementById('kv-kembalikan');
+  balik.style.display = t && t.voucher ? 'flex' : 'none';
+  if (t && t.voucher) document.getElementById('kv-kembalikan-info').textContent = `Terakhir dihapus di komputer ini: ${t.voucher.namaVoucher}, ${t.alokasi.length} penerima (${formatDateTimeIndo(t.waktu)})`;
+  wadah.innerHTML = '';
+  if (!customVouchers.length) { wadah.innerHTML = '<div style="text-align: center; padding: 2rem 1rem; color: var(--text-muted);">Belum ada voucher. Buat lewat tombol Buat Voucher Custom atau Voucher Excel.</div>'; return; }
+  [...customVouchers].filter(Boolean).reverse().forEach(v => {
+    const semua = (Array.isArray(v.allocations) ? v.allocations : []).filter(Boolean), pakai = semua.filter(sudahDipakai).length, sisa = semua.filter(a => !sudahDipakai(a)), total = sisa.reduce((a, x) => a + (Number(x.nominal) || 0), 0), aktif = isCustomVoucherActive(v), batas = batasVoucher(v);
+    const el = document.createElement('div');
+    el.className = 'kv-baris'; el.dataset.id = v.id;
+    el.style.cssText = 'padding: 0.9rem 0; border-bottom: 1px solid var(--border-color);';
+    if (String(voucherSedangDiedit) === String(v.id)) {
+      el.innerHTML = `
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem;">
+          <label style="margin: 0; font-size: 0.82rem; font-weight: 700;">Nama voucher<input type="text" class="edit-tx-input kv-nama" maxlength="80" value="${escapeHtml(v.namaVoucher || '')}" style="margin-top: 0.25rem;"></label>
+          <label style="margin: 0; font-size: 0.82rem; font-weight: 700;">Kategori<input type="text" class="edit-tx-input kv-kategori" maxlength="40" value="${escapeHtml(v.kategori || 'Umum')}" style="margin-top: 0.25rem;"></label>
+          <label style="margin: 0; font-size: 0.82rem; font-weight: 700;">Berlaku sampai<input type="date" class="edit-tx-input kv-batas" value="${escapeHtml(batas)}" style="margin-top: 0.25rem;"><span style="display: block; margin-top: 0.25rem; font-weight: 400; color: var(--text-muted);">Kosongkan kalau selamanya</span></label>
+        </div>
+        <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.75rem;">
+          <button type="button" class="btn btn-secondary btn-sm kv-batal">Batal</button>
+          <button type="button" class="btn btn-primary btn-sm kv-simpan">Simpan</button>
+        </div>`;
+      el.querySelector('.kv-batal').onclick = () => { voucherSedangDiedit = null; gambarKelolaVoucher(); };
+      el.querySelector('.kv-simpan').onclick = () => simpanEditVoucher(v.id, el);
+      el.querySelectorAll('input').forEach(i => { i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); simpanEditVoucher(v.id, el); } }; });
+    } else {
+      el.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+          <div style="flex: 1 1 260px; min-width: 0;">
+            <div style="font-weight: 800; color: var(--text-main); overflow-wrap: anywhere;">${escapeHtml(v.namaVoucher || 'Voucher')} <span style="font-weight: 400; color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(v.kategori || 'Umum')}</span></div>
+            <div style="font-size: 0.84rem; color: var(--text-muted); margin-top: 2px;">${formatRupiah(semua.length)} penerima, ${formatRupiah(pakai)} sudah dipakai, ${formatRupiah(sisa.length)} belum${sisa.length ? ` (Rp ${formatRupiah(total)})` : ''}</div>
+            <div style="font-size: 0.84rem; color: ${aktif ? 'var(--text-muted)' : '#b91c1c'};">${batas ? (aktif ? 'Berlaku sampai ' : 'Sudah kadaluarsa sejak ') + tglVoucher(batas) : 'Berlaku selamanya'}</div>
+          </div>
+          <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+            <button type="button" class="btn btn-secondary btn-sm kv-lihat">Lihat Penerima</button>
+            <button type="button" class="btn btn-secondary btn-sm kv-edit">Edit</button>
+            <button type="button" class="btn btn-secondary btn-sm kv-hapus" style="color: #b91c1c;">Hapus</button>
+          </div>
+        </div>`;
+      el.querySelector('.kv-lihat').onclick = () => lihatPenerimaVoucher(v.namaVoucher);
+      el.querySelector('.kv-edit').onclick = () => { voucherSedangDiedit = v.id; gambarKelolaVoucher(); document.querySelector('#kelola-voucher-daftar .kv-nama')?.focus(); };
+      el.querySelector('.kv-hapus').onclick = () => hapusVoucherMassal(v.id);
+    }
+    wadah.appendChild(el);
+  });
+}
+
+function lihatPenerimaVoucher(nama) {
+  tutupKelolaVoucher();
+  const cari = document.getElementById('customer-search'), sel = document.getElementById('voucher-filter-name-select');
+  if (cari) cari.value = '';
+  currentVoucherNameFilter = String(nama || '').trim() || 'All';
+  if (sel) { updateVoucherCategoryDropdown(); sel.value = currentVoucherNameFilter; }
+  setVoucherTableFilter('all');
+}
+
+async function simpanEditVoucher(id, el) {
+  const rapi = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase(), bersih = s => String(s || '').replace(/[<>"`]/g, '').replace(/\s+/g, ' ').trim();
+  const nama = bersih(el.querySelector('.kv-nama').value), kategori = bersih(el.querySelector('.kv-kategori').value) || 'Umum', batas = el.querySelector('.kv-batas').value;
+  const v = customVouchers.find(x => x && x.id === id);
+  if (!v) { alert('Voucher ini sudah dihapus dari komputer lain.'); voucherSedangDiedit = null; gambarKelolaVoucher(); return; }
+  if (!nama) { alert('Nama voucher wajib diisi!'); return; }
+  if (rapi(nama) !== rapi(v.namaVoucher) && customVouchers.some(x => x && x !== v && rapi(x.namaVoucher) === rapi(nama))) { alert(`Sudah ada voucher bernama "${nama}". Pakai nama lain supaya tidak tertukar.`); return; }
+  if (batas && batas !== batasVoucher(v) && batas < getLocalISODate().slice(0, 10) && !(await showAppConfirm(`Tanggal ${tglVoucher(batas)} sudah lewat.\n\nVoucher yang belum dipakai langsung tidak bisa digunakan lagi. Lanjutkan?`, { title: 'Tanggal Sudah Lewat', confirmText: 'Ya, Simpan' }))) return;
+  const kini = customVouchers.find(x => x && x.id === id); // data bisa berganti dari cloud saat dialog terbuka
+  if (!kini) return;
+  if (currentVoucherNameFilter === String(kini.namaVoucher || '').trim()) { currentVoucherNameFilter = 'All'; const s = document.getElementById('voucher-filter-name-select'); if (s) s.value = 'All'; }
+  Object.assign(kini, { namaVoucher: nama, kategori, tipeKadaluarsa: batas ? 'tanggal' : 'tanpa_kadaluarsa', tanggalKadaluarsa: batas || null });
+  voucherSedangDiedit = null;
+  saveCustomVouchersLocally();
+  renderCustomersTable();
+  gambarKelolaVoucher();
+}
+
+// Yang dihapus hanya yang belum dipakai. Yang sudah dipakai disimpan sebagai catatan transaksi
+async function hapusVoucherMassal(id) {
+  const v = customVouchers.find(x => x && x.id === id);
+  if (!v) { gambarKelolaVoucher(); return; }
+  const semua = (v.allocations || []).filter(Boolean), pakai = semua.filter(sudahDipakai).length, sisa = semua.length - pakai;
+  if (!sisa && pakai) { alert(`Semua voucher "${v.namaVoucher}" sudah dipakai.\n\nCatatannya disimpan karena terhubung dengan transaksi, jadi tidak dihapus.`); return; }
+  const nilai = semua.filter(a => !sudahDipakai(a)).reduce((a, x) => a + (Number(x.nominal) || 0), 0);
+  if (!(await showAppConfirm(`Hapus voucher "${v.namaVoucher}"?\n\n${formatRupiah(sisa)} voucher yang belum dipakai akan ditarik dari anggota (Rp ${formatRupiah(nilai)}).` + (pakai ? `\n${formatRupiah(pakai)} yang sudah dipakai tetap disimpan sebagai catatan.` : ''), { title: 'Hapus Voucher', confirmText: 'Ya, Hapus' }))) return;
+  const i = customVouchers.findIndex(x => x && x.id === id);
+  if (i < 0) { gambarKelolaVoucher(); return; }
+  const kini = customVouchers[i], tarik = (kini.allocations || []).filter(a => a && !sudahDipakai(a)), simpan = (kini.allocations || []).filter(sudahDipakai), { allocations, ...tanpaPenerima } = kini;
+  try { localStorage.setItem(KUNCI_HAPUS_VOUCHER, JSON.stringify({ waktu: new Date().toISOString(), voucher: tanpaPenerima, alokasi: tarik })); } catch (e) {}
+  if (simpan.length) kini.allocations = simpan; else customVouchers.splice(i, 1);
+  saveCustomVouchersLocally();
+  renderCustomersTable();
+  gambarKelolaVoucher();
+}
+
+async function kembalikanVoucherDihapus() {
+  const t = safeJsonParse(KUNCI_HAPUS_VOUCHER, null);
+  if (!t || !t.voucher) return;
+  if (!(await showAppConfirm(`Kembalikan voucher "${t.voucher.namaVoucher}" ke ${formatRupiah(t.alokasi.length)} penerimanya?`, { title: 'Kembalikan Voucher', confirmText: 'Ya, Kembalikan', confirmClass: 'btn btn-primary', icon: '🎟️', isDanger: false }))) return;
+  const ada = customVouchers.find(x => x && x.id === t.voucher.id);
+  if (ada) ada.allocations = [...(ada.allocations || []), ...t.alokasi]; else customVouchers.push({ ...t.voucher, allocations: t.alokasi });
+  localStorage.removeItem(KUNCI_HAPUS_VOUCHER);
+  saveCustomVouchersLocally();
+  renderCustomersTable();
+  gambarKelolaVoucher();
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // MODUL: KELOLA & EDIT VOUCHER ANGGOTA TERTENTU
 // ═════════════════════════════════════════════════════════════════════════════
@@ -23647,7 +23790,8 @@ function renderEditMemberVouchersList() {
     cv.allocations.forEach((alloc, allocIdx) => {
       const aId = String(alloc.anggotaId || '');
       const aName = String(alloc.anggotaNama || '').toLowerCase().trim();
-      if (aId === custId || aId === custCode || (aName && aName === custName)) {
+      // Nama hanya dipakai untuk catatan lama tanpa nomor, supaya dua anggota bernama sama tidak tercampur
+      if (aId === custId || aId === custCode || (aName && aName === custName && !(aId && customers.some(x => x && x !== c && (String(x.id) === aId || String(x.kode_anggota || '') === aId))))) {
         memberVoucherItems.push({
           voucherId: cv.id,
           namaVoucher: cv.namaVoucher,
@@ -23761,10 +23905,12 @@ async function toggleMemberVoucherStatus(voucherId, allocIdx) {
 }
 
 async function deleteMemberVoucherAllocation(voucherId, allocIdx) {
+  const awal = JSON.stringify(customVouchers.find(v => v.id === voucherId)?.allocations?.[allocIdx] || null);
   if (!await showAppConfirm("Apakah Anda yakin ingin menghapus voucher ini dari anggota?", { title: "Hapus Voucher Anggota" })) return;
 
   const cv = customVouchers.find(v => v.id === voucherId);
   if (!cv || !cv.allocations) return;
+  if (JSON.stringify(cv.allocations[allocIdx] || null) !== awal) { alert('Data voucher baru saja berubah dari komputer lain. Periksa lagi daftarnya, lalu ulangi.'); renderEditMemberVouchersList(); return; }
 
   cv.allocations.splice(allocIdx, 1);
   saveCustomVouchersLocally();
@@ -26274,7 +26420,7 @@ function saveSalesLocally() {
   localStorage.setItem('kasir_sales_list', JSON.stringify(salesList));
   if (firebaseDb && typeof getStorePath === 'function') {
     try {
-      firebaseDb.ref(getStorePath('salesList')).set(JSON.parse(JSON.stringify(salesList))).then(() => {
+      kirimDaftar('salesList', salesList).then(() => {
         if (typeof updateSyncStatus === 'function') updateSyncStatus('online', 'Database Terhubung');
       }).catch(err => {
         console.warn('Gagal sync salesList ke Firebase:', err);
@@ -26304,7 +26450,7 @@ function saveSalesReturnsLocally() {
   localStorage.setItem('kasir_sales_returns', JSON.stringify(salesReturns));
   if (firebaseDb && typeof getStorePath === 'function') {
     try {
-      firebaseDb.ref(getStorePath('salesReturns')).set(JSON.parse(JSON.stringify(salesReturns))).then(() => {
+      kirimDaftar('salesReturns', salesReturns).then(() => {
         if (typeof updateSyncStatus === 'function') updateSyncStatus('online', 'Database Terhubung');
       }).catch(err => {
         console.warn('Gagal sync salesReturns ke Firebase:', err);
@@ -28704,6 +28850,10 @@ async function deleteSalesDelivery(deliveryId) {
     return;
   }
 
+  // Ditandai lebih dulu, supaya komputer lain ikut menghapus dan tidak mengunggahnya kembali
+  notaDihapus.add(deliveryId);
+  simpanNotaDihapus();
+  if (firebaseDb) firebaseDb.ref('/').update({ [getStorePath('settings/notaDihapus/' + deliveryId)]: new Date().toISOString() }).catch(err => console.warn('Gagal menandai nota dihapus:', err));
   salesDeliveries = salesDeliveries.filter(x => x.id !== deliveryId);
   saveSalesDeliveriesLocally();
   renderSalesDeliveriesTable();
@@ -33021,7 +33171,7 @@ function saveExpensesLocally() {
 
 function syncExpensesToCloud() {
   if (firebaseDb) {
-    firebaseDb.ref(getStorePath('expenses')).set(JSON.parse(JSON.stringify(expenses))).catch(err => {
+    kirimDaftar('expenses', expenses).catch(err => {
       console.error("Gagal sinkron expenses ke cloud:", err);
     });
   }
@@ -34203,7 +34353,7 @@ function saveStockOpnamesLocally() {
 
 function syncStockOpnamesToCloud() {
   if (firebaseDb) {
-    firebaseDb.ref(getStorePath('stockOpnames')).set(JSON.parse(JSON.stringify(stockOpnames))).catch(err => {
+    kirimDaftar('stockOpnames', stockOpnames).catch(err => {
       console.error("Gagal sinkron opname ke cloud:", err);
     });
   }
@@ -35308,7 +35458,7 @@ function saveBundlesLocally() {
 
 function syncBundlesToCloud() {
   if (firebaseDb) {
-    firebaseDb.ref(getStorePath('bundles')).set(JSON.parse(JSON.stringify(bundles))).catch(err => {
+    kirimDaftar('bundles', bundles).catch(err => {
       console.error("Gagal sinkron bundles ke cloud:", err);
     });
   }
