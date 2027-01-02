@@ -7461,7 +7461,12 @@
     </div>
   </div>
 
-  <script src="app.js?v=7.0"></script>
+  <script src="lib/gudang.js"></script>
+  <script>
+    if (window.Gudang) Gudang.jalankan('app.js?v=7.0');
+    else if (localStorage.getItem('kasir_gudang_isi')) setTimeout(() => location.reload(), 3000); // gudang belum terunduh: jangan buka kasir dengan data kosong
+    else document.write('<script src="app.js?v=7.0"><\/script>');
+  </script>
 
   <!-- MODAL: DAFTAR DETAIL STATUS KLAIM VOUCHER SPESIFIK -->
   <div class="modal-overlay" id="voucher-claim-detail-modal" style="display: none; z-index: 100060;">

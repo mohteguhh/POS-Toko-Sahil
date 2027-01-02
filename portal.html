@@ -16,6 +16,7 @@
 
   <!-- Offline Libraries -->
   <script src="lib/lucide.js"></script>
+  <script src="lib/gudang.js"></script>
   <script src="lib/JsBarcode.all.min.js"></script>
   <script src="lib/firebase-app-compat.js"></script>
   <script src="lib/firebase-database-compat.js"></script>
@@ -2090,7 +2091,7 @@
     }
 
     // Launch on load
-    window.addEventListener('DOMContentLoaded', initData);
+    window.addEventListener('DOMContentLoaded', () => window.Gudang ? Gudang.siap.then(initData) : initData());
   </script>
 </body>
 </html>

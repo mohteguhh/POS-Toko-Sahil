@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kasirkilat-cache-v57';
+const CACHE_NAME = 'kasirkilat-cache-v58';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const ASSETS_TO_CACHE = [
   './manifest.json',
   './icon-192.svg',
   './icon-512.svg',
+  './lib/gudang.js',
   './lib/lucide.js',
   './lib/html5-qrcode.min.js',
   './lib/JsBarcode.all.min.js',

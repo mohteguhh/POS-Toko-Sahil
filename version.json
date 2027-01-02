@@ -1,6 +1,6 @@
 {
-  "version": "1.2.7",
-  "releaseName": "v1.2.7",
+  "version": "1.2.8",
+  "releaseName": "v1.2.8",
   "releasedAt": "2027-01-02",
-  "description": "Voucher anggota bisa diberikan massal lewat Excel: unduh format, upload, dan export. Upload terakhir bisa dibatalkan."
+  "description": "Voucher anggota tidak lagi ikut terpakai di pembeli berikutnya. Penyimpanan data di komputer jauh lebih lega, jadi pembayaran tidak tertolak saat data sudah banyak. Halaman nota sales, buku hutang, kadaluarsa, biaya, dan lainnya terbuka jauh lebih cepat."
 }

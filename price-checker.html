@@ -16,6 +16,7 @@
 
   <!-- Offline Libraries -->
   <script src="lib/lucide.js"></script>
+  <script src="lib/gudang.js"></script>
   <script src="lib/html5-qrcode.min.js"></script>
   <script src="lib/firebase-app-compat.js"></script>
   <script src="lib/firebase-database-compat.js"></script>
@@ -1146,7 +1147,7 @@
     }
 
     // Jalankan Kiosk saat load
-    window.addEventListener('DOMContentLoaded', initKiosk);
+    window.addEventListener('DOMContentLoaded', () => window.Gudang ? Gudang.siap.then(initKiosk) : initKiosk());
   </script>
 </body>
 </html>

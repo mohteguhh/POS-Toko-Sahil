@@ -486,6 +486,15 @@ function isCustomVoucherActive(v, targetDateStr = getLocalISODate().slice(0, 10)
   return String(v.tanggalKadaluarsa).slice(0, 10) >= String(targetDateStr).slice(0, 10); // masih berlaku sampai akhir hari terakhir
 }
 
+// Peta voucher per anggota, hanya dipakai selama satu kali menggambar supaya tidak membaca ribuan voucher untuk tiap anggota
+let indeksVoucher = null;
+function buatIndeksVoucher() {
+  const peta = new Map(), taruh = (k, x) => { if (!k) return; const l = peta.get(k); if (l) { if (l[l.length - 1] !== x) l.push(x); } else peta.set(k, [x]); };
+  let no = 0;
+  customVouchers.forEach(v => { if (Array.isArray(v.allocations)) v.allocations.forEach(a => { const x = { no: no++, v, a }; taruh('i' + String(a.anggotaId || ''), x); taruh('n' + String(a.anggotaNama || '').toLowerCase().trim(), x); }); });
+  return { untuk(id, kode, nama) { return [...new Set([...(peta.get('i' + id) || []), ...(peta.get('i' + kode) || []), ...(nama ? peta.get('n' + nama) || [] : [])])].sort((x, y) => x.no - y.no).map(x => [x.v, [x.a]]); } };
+}
+
 // Ambil semua alokasi voucher custom milik seorang anggota tertentu
 function getCustomerCustomVouchers(customer) {
   if (!customer) return [];
@@ -494,9 +503,10 @@ function getCustomerCustomVouchers(customer) {
   const custName = String(customer.nama || '').toLowerCase().trim();
   
   const results = [];
-  customVouchers.forEach(v => {
-    if (!Array.isArray(v.allocations)) return;
-    v.allocations.forEach(alloc => {
+  const sumber = indeksVoucher ? indeksVoucher.untuk(custId, custCode, custName) : customVouchers.map(v => [v, v.allocations]);
+  sumber.forEach(([v, alokasi]) => {
+    if (!Array.isArray(alokasi)) return;
+    alokasi.forEach(alloc => {
       const aId = String(alloc.anggotaId || '');
       const aName = String(alloc.anggotaNama || '').toLowerCase().trim();
       // Pemeriksaan "milik orang lain" hanya saat namanya sama, supaya ribuan voucher tidak membuat halaman macet
@@ -1490,8 +1500,10 @@ const Hemat = (() => {
     map.forEach((v, k) => st.put(v, [s.lic, k]));
   });
   const mLoad = async (s, kind) => {
-    const keys = await io([kind], 'readonly', tx => ({ __req: tx.objectStore(kind).getAllKeys(range(s.lic)) }));
-    const vals = await io([kind], 'readonly', tx => ({ __req: tx.objectStore(kind).getAll(range(s.lic)) }));
+    // Kunci dan isi dibaca dalam satu transaksi, supaya tidak berselisih kalau tab lain sedang menulis
+    let kunci;
+    const vals = await io([kind], 'readonly', tx => { const st = tx.objectStore(kind); kunci = st.getAllKeys(range(s.lic)); return { __req: st.getAll(range(s.lic)) }; });
+    const keys = kunci.result;
     if (keys.length !== vals.length) throw new Error('salinan tidak konsisten');
     const m = new Map(); keys.forEach((k, i) => m.set(k[1], vals[i]));
     return m;
@@ -3440,7 +3452,7 @@ async function clearLocalCache() {
     localStorage.removeItem('kasir_held_carts');
     sessionStorage.clear();
     alert("✅ Cache lokal berhasil dibersihkan!");
-    location.reload();
+    Gudang.tulis().finally(() => location.reload());
   }
 }
 
@@ -4262,7 +4274,7 @@ async function importFullDatabaseJSON(event) {
       if (!cloudDipakai()) await Arsip.flush();
 
       alert(`✅ Berhasil memulihkan ${countTxs} transaksi & ${countProds} produk!\n\nSeluruh riwayat transaksi telah dikembalikan ke sistem.`);
-      location.reload();
+      Gudang.tulis().finally(() => location.reload());
     } catch (err) {
       console.error('Gagal memulihkan database:', err);
       alert('❌ Gagal membaca file cadangan: ' + err.message);
@@ -11236,9 +11248,19 @@ function calculateTotal() {
 let selectedCustomVoucherKeys = new Set(); // Set of "voucherId_nominal_index" yang dicentang kasir
 
 // --- MODAL PEMBAYARAN (STEP 2) ---
+// Voucher yang dicentang, hanya kalau memang milik anggota yang sedang dipilih.
+// Tanpa ini, centang dari transaksi sebelumnya bisa ikut terpakai oleh pembeli berikutnya.
+function voucherDicentang() {
+  const c = anggotaKasir((document.getElementById('customer-name-input')?.value || '').trim());
+  return c ? [...document.querySelectorAll('.checkout-voucher-checkbox:checked')].filter(cb => cb.getAttribute('data-pemilik') === String(c.id)) : [];
+}
+
 function openPaymentModal() {
   if (cart.length === 0) return;
   closeMobileCheckout();
+  // Mulai bersih: anggota, voucher, poin, tabungan, dan PIN dari pembayaran sebelumnya tidak boleh tersisa
+  ['customer-name-input', 'redeem-points-input', 'checkout-savings-pin', 'cash-received'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  applySelectedCustomer(null);
   
   document.getElementById('pay-total-amount').textContent = `Rp ${formatRupiah(globalTotal)}`;
   
@@ -11330,7 +11352,7 @@ function onPaymentMethodChange(val) {
     // Hitung sisa tagihan jika voucher atau tabungan sudah dipilih
     let vDeduct = 0;
     if (loyaltySettings.rewardMode === 'voucher') {
-      const selectedVoucherCheckboxes = document.querySelectorAll('.checkout-voucher-checkbox:checked');
+      const selectedVoucherCheckboxes = voucherDicentang();
       selectedVoucherCheckboxes.forEach(cb => {
         vDeduct += (parseInt(cb.getAttribute('data-nominal')) || 0);
       });
@@ -11453,7 +11475,7 @@ function calculateChangeInti() {
   if (isVoucherMode) {
     // Mode Voucher: Ambil voucher custom yang sedang dicentang kasir
     let totalSelectedVoucherNominal = 0;
-    const selectedVoucherCheckboxes = document.querySelectorAll('.checkout-voucher-checkbox:checked');
+    const selectedVoucherCheckboxes = voucherDicentang();
     selectedVoucherCheckboxes.forEach(cb => {
       const nom = parseInt(cb.getAttribute('data-nominal')) || 0;
       totalSelectedVoucherNominal += nom;
@@ -11509,7 +11531,7 @@ function calculateChangeInti() {
   } else {
     // Mode Poin
     const redeemInput = document.getElementById('redeem-points-input');
-    redeemPoints = Math.max(0, parseInt(redeemInput ? redeemInput.value : 0) || 0);
+    redeemPoints = customer ? Math.max(0, parseInt(redeemInput ? redeemInput.value : 0) || 0) : 0;
     if (redeemInput && parseInt(redeemInput.value) < 0) {
       redeemInput.value = '0';
     }
@@ -11635,7 +11657,7 @@ function setQuickCash(amount) {
     const isVoucherMode = (loyaltySettings.rewardMode === 'voucher');
     let totalDeduct = 0;
     if (isVoucherMode) {
-      document.querySelectorAll('.checkout-voucher-checkbox:checked').forEach(cb => {
+      voucherDicentang().forEach(cb => {
         totalDeduct += (parseInt(cb.getAttribute('data-nominal')) || 0);
       });
       totalDeduct = Math.min(totalDeduct, globalTotal);
@@ -11739,7 +11761,7 @@ async function processCheckout() {
   const currentMonth = getCurrentMonthKey();
 
   if (isVoucherMode) {
-    const selectedVoucherCheckboxes = document.querySelectorAll('.checkout-voucher-checkbox:checked');
+    const selectedVoucherCheckboxes = voucherDicentang();
     let totalSelectedVoucherNominal = 0;
     selectedVoucherCheckboxes.forEach(cb => {
       const nom = parseInt(cb.getAttribute('data-nominal')) || 0;
@@ -11748,10 +11770,19 @@ async function processCheckout() {
 
     redeemVouchers = selectedVoucherCheckboxes.length;
     voucherDiscount = totalSelectedVoucherNominal;
+    // Voucher bisa saja baru dipakai di komputer lain saat dialog ini terbuka
+    const siap = customer ? getCustomerCustomVouchers(customer).filter(v => v.status === 'belum_diambil' && !v.isExpired).map(v => v.voucherId + '|' + v.nominal) : [];
+    if (selectedVoucherCheckboxes.some(cb => { const i = siap.indexOf(cb.getAttribute('data-vid') + '|' + cb.getAttribute('data-nominal')); if (i < 0) return true; siap.splice(i, 1); return false; })) {
+      alert('⚠️ Ada voucher yang sudah dipakai atau sudah tidak berlaku.\nPilih lagi voucher anggota ini, lalu ulangi pembayaran.');
+      renderCustomerCustomVouchersInPaymentModal(customer);
+      calculateChange();
+      isCheckingOut = false;
+      return;
+    }
   } else {
     // Mode Poin
     const redeemInput = document.getElementById('redeem-points-input');
-    redeemPoints = Math.max(0, parseInt(redeemInput ? redeemInput.value : 0) || 0);
+    redeemPoints = customer ? Math.max(0, parseInt(redeemInput ? redeemInput.value : 0) || 0) : 0;
     if (customer && redeemPoints > customer.poin) redeemPoints = customer.poin;
     pointDiscount = redeemPoints * (loyaltySettings.rpPerPoint || 100);
     if (pointDiscount > globalTotal) {
@@ -11908,7 +11939,7 @@ async function processCheckout() {
     if (isVoucherMode) {
       if (redeemVouchers > 0) {
         // Tandai hanya voucher-voucher yang dicentang kasir
-        const selectedVoucherCheckboxes = document.querySelectorAll('.checkout-voucher-checkbox:checked');
+        const selectedVoucherCheckboxes = voucherDicentang();
         const selectedVidSet = new Set();
         selectedVoucherCheckboxes.forEach(cb => {
           const vid = cb.getAttribute('data-vid');
@@ -13823,7 +13854,7 @@ function renderBulkEditTable() {
     return;
   }
   
-  filtered.forEach(p => {
+  tampilSebagian(tbody, filtered, p => {
     const tr = document.createElement('tr');
     tr.dataset.productId = p.id;
     
@@ -13854,7 +13885,7 @@ function renderBulkEditTable() {
           onfocus="this.select()">
       </td>
     `;
-    tbody.appendChild(tr);
+    return tr;
   });
 }
 
@@ -16761,7 +16792,7 @@ function handleGlobalKeydowns(e) {
 function formatRupiah(number) {
   const val = Number(number);
   if (isNaN(val) || !isFinite(val)) return '0';
-  return new Intl.NumberFormat('id-ID').format(val);
+  return (formatRupiah.aturan || (formatRupiah.aturan = new Intl.NumberFormat('id-ID'))).format(val); // aturannya disusun sekali saja
 }
 
 // --- Generator Barcode JsBarcode ---
@@ -21455,6 +21486,10 @@ function onVoucherCategoryFilterChange() {
 }
 
 function renderCustomersTable() {
+  indeksVoucher = buatIndeksVoucher();
+  try { return gambarTabelAnggota(); } finally { indeksVoucher = null; }
+}
+function gambarTabelAnggota() {
   const tbody = document.getElementById('customer-table-body');
   if (!tbody) return;
   const search = document.getElementById('customer-search')?.value.toLowerCase().trim() || '';
@@ -22827,13 +22862,7 @@ function saveCustomersLocally() {
   localStorage.setItem('kasir_customers', JSON.stringify(customers));
   if (typeof window !== 'undefined' && window.desktopAPI && window.desktopAPI.saveLocalDb) {
     try {
-      const snapshot = {};
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith('kasir_')) {
-          snapshot[k] = localStorage.getItem(k);
-        }
-      }
+      const snapshot = Gudang.semua();
       window.desktopAPI.saveLocalDb(snapshot);
     } catch (e) {
       console.warn('saveCustomersLocally desktop sync error:', e);
@@ -25348,7 +25377,7 @@ function renderCustomerCustomVouchersInPaymentModal(customer) {
     html += `
       <label style="background: #ffffff; border: 1.5px solid ${isChecked ? '#ea580c' : '#fde68a'}; border-radius: 8px; padding: 0.4rem 0.65rem; display: flex; justify-content: space-between; align-items: center; cursor: pointer; transition: all 0.15s ease; box-shadow: 0 1px 4px rgba(0,0,0,0.03); margin-bottom: 0.05rem;" onmouseover="this.style.borderColor='#ea580c';" onmouseout="if(!this.querySelector('input').checked) this.style.borderColor='#fde68a';">
         <div style="display: flex; align-items: center; gap: 0.5rem;">
-          <input type="checkbox" class="checkout-voucher-checkbox" data-key="${key}" data-nominal="${v.nominal}" data-vid="${v.voucherId}" ${isChecked ? 'checked' : ''} onchange="toggleCheckoutCustomVoucher('${key}')" style="width: 16px; height: 16px; accent-color: #ea580c; cursor: pointer;">
+          <input type="checkbox" class="checkout-voucher-checkbox" data-key="${key}" data-nominal="${v.nominal}" data-vid="${v.voucherId}" data-pemilik="${escapeHtml(customer.id)}" ${isChecked ? 'checked' : ''} onchange="toggleCheckoutCustomVoucher('${key}')" style="width: 16px; height: 16px; accent-color: #ea580c; cursor: pointer;">
           <div>
             <div style="font-weight: 800; font-size: 0.82rem; color: #78350f; display: flex; align-items: center; gap: 0.3rem;">
               <span>🎟️ ${v.namaVoucher}</span>
@@ -25922,7 +25951,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Registrasi PWA Service Worker (Hanya untuk Web Browser, jangan di Desktop Electron)
   if ('serviceWorker' in navigator && (!window.desktopAPI || !window.desktopAPI.isDesktop)) {
-    window.addEventListener('load', () => {
+    const pasangSw = fn => document.readyState === 'complete' ? fn() : window.addEventListener('load', fn);
+    pasangSw(() => {
       navigator.serviceWorker.register('./sw.js')
         .then((reg) => {
           console.log('Toko Sahil PWA Service Worker terdaftar:', reg.scope);
@@ -25957,6 +25987,33 @@ document.addEventListener('DOMContentLoaded', () => {
 // ============================================================================
 
 let currentActiveSalesSubTab = 'sales';
+
+// Tabel panjang: muat 50 baris dulu, sisanya lewat tombol. Baris ditambahkan di bawah, jadi isian yang sudah diketik tidak hilang
+const BARIS_TABEL = 50;
+function tampilSebagian(tbody, daftar, buat) {
+  const kolom = tbody.closest('table')?.querySelectorAll('thead th').length || 1;
+  let n = 0;
+  const tambah = jumlah => {
+    tbody.querySelector('.baris-lagi')?.remove();
+    const sampai = Math.min(daftar.length, n + jumlah), wadah = document.createDocumentFragment();
+    let html = '';
+    for (; n < sampai; n++) { const b = buat(daftar[n], n); if (typeof b === 'string') html += b; else wadah.appendChild(b); }
+    if (html) { const t = document.createElement('tbody'); t.innerHTML = html; while (t.firstChild) wadah.appendChild(t.firstChild); }
+    if (n < daftar.length) {
+      const tr = document.createElement('tr'), sisa = daftar.length - n;
+      tr.className = 'baris-lagi';
+      tr.innerHTML = `<td colspan="${kolom}" style="text-align: center; padding: 0.9rem; color: var(--text-muted);">Menampilkan ${formatRupiah(n)} dari ${formatRupiah(daftar.length)}. <button type="button" class="btn btn-secondary btn-sm" data-n="${BARIS_TABEL}" style="margin-left: 0.5rem; font-weight: 700;">Tampilkan ${Math.min(BARIS_TABEL, sisa)} Lagi</button>${sisa > BARIS_TABEL ? ` <button type="button" class="btn btn-secondary btn-sm" data-n="${sisa}" style="font-weight: 700;">Tampilkan Semua</button>` : ''}</td>`;
+      tr.querySelectorAll('button').forEach(b => { b.onclick = () => tambah(Number(b.dataset.n)); });
+      wadah.appendChild(tr);
+    }
+    tbody._barisTampil = n;
+    tbody.appendChild(wadah);
+    if (tbody.querySelector('i[data-lucide]') && typeof lucide !== 'undefined' && lucide.createIcons) { try { lucide.createIcons(); } catch (e) {} }
+  };
+  const tadi = Math.min(tbody._barisTampil || 0, 300); // setelah edit atau hapus, baris yang tadi terlihat tetap terlihat
+  tbody.innerHTML = '';
+  tambah(Math.max(BARIS_TABEL, tadi));
+}
 
 // 1. Sub-tab Switcher dalam Halaman Sales & Kulak
 function switchSalesSubTab(subtabId) {
@@ -28211,7 +28268,7 @@ function renderSalesDeliveriesTable() {
 
   const todayStr = getLocalISODate().slice(0, 10);
 
-  filtered.forEach(d => {
+  tampilSebagian(tbody, filtered, d => {
     const tr = document.createElement('tr');
 
     // Ringkasan item barang
@@ -28308,7 +28365,7 @@ function renderSalesDeliveriesTable() {
         </div>
       </td>
     `;
-    tbody.appendChild(tr);
+    return tr;
   });
 }
 
@@ -28828,7 +28885,7 @@ async function renderSalesReturnsTable() {
     return;
   }
 
-  filtered.forEach(r => {
+  tampilSebagian(tbody, filtered, r => {
     const tr = document.createElement('tr');
 
     // Badge status penggantian
@@ -28885,7 +28942,7 @@ async function renderSalesReturnsTable() {
         </div>
       </td>
     `;
-    tbody.appendChild(tr);
+    return tr;
   });
 }
 
@@ -29109,7 +29166,7 @@ function renderSalesRekapView() {
     return;
   }
 
-  mergedLogs.forEach(log => {
+  tampilSebagian(tbody, mergedLogs, log => {
     const tr = document.createElement('tr');
     let badgeTipe = '';
     let nilaiColor = '#059669';
@@ -29135,7 +29192,7 @@ function renderSalesRekapView() {
         ${log.isReturn ? '-' : ''}${formatRupiah(log.nilai)}
       </td>
     `;
-    tbody.appendChild(tr);
+    return tr;
   });
 }
 
@@ -30831,7 +30888,7 @@ async function renderCustomerDebtBook() {
   }
 
 
-  displayTxs.forEach(tx => {
+  tampilSebagian(tbody, displayTxs, tx => {
     const tr = document.createElement('tr');
     const sisa = tx.sisa_piutang || 0;
     const isLunas = sisa <= 0;
@@ -30969,7 +31026,7 @@ async function renderCustomerDebtBook() {
         </div>
       </td>
     `;
-    tbody.appendChild(tr);
+    return tr;
   });
   if (typeof lucide !== 'undefined' && lucide.createIcons) {
     try { lucide.createIcons(); } catch(e) {}
@@ -32829,7 +32886,7 @@ function renderExpensesTable() {
     return;
   }
 
-  tbody.innerHTML = filtered.map(e => {
+  tampilSebagian(tbody, filtered, e => {
     const isMasuk = e.tipe === 'masuk';
     const typeBadge = isMasuk
       ? `<span style="background:rgba(22,163,74,0.12); color:#16a34a; font-weight:700; padding:2px 8px; border-radius:6px; font-size:0.75rem;">+ Kas Masuk</span>`
@@ -32863,7 +32920,7 @@ function renderExpensesTable() {
         </td>
       </tr>
     `;
-  }).join('');
+  });
 }
 
 function getFilteredExpensesList() {
@@ -34522,7 +34579,7 @@ function renderExpiredTrackerTable() {
     return;
   }
 
-  tbody.innerHTML = filtered.map(p => {
+  tampilSebagian(tbody, filtered, p => {
     const info = getProductExpiryStatus(p.tanggal_kadaluarsa);
     const badge = `<span style="background:rgba(0,0,0,0.06); color:${info.color}; font-weight:800; padding:3px 8px; border-radius:6px; font-size:0.8rem; border:1px solid ${info.color}40;">${escapeHtml(info.label)}</span>`;
     
@@ -34558,7 +34615,7 @@ function renderExpiredTrackerTable() {
         </td>
       </tr>
     `;
-  }).join('');
+  });
 }
 
 // Cetak Laporan Expired Tracker (Daftar Produk Kadaluarsa & Lokasi Rak)
@@ -34880,11 +34937,13 @@ function addBundleComponentRow(selectedProductId = '', qty = 1) {
   row.style.gap = '0.5rem';
   row.style.alignItems = 'center';
 
-  let options = '<option value="">-- Pilih Produk Komponen --</option>';
-  products.forEach(p => {
-    const sel = (String(p.id) === String(selectedProductId)) ? 'selected' : '';
-    options += `<option value="${escapeHtml(p.id)}" ${sel}>${escapeHtml(p.nama)} (Rp ${formatRupiah(p.harga_jual)})</option>`;
-  });
+  // Ribuan pilihan produk cukup disusun sekali, baris berikutnya menyalin
+  const contoh = container.querySelector('.bundle-comp-select');
+  let options = '';
+  if (!contoh) {
+    options = '<option value="">-- Pilih Produk Komponen --</option>';
+    products.forEach(p => { options += `<option value="${escapeHtml(p.id)}">${escapeHtml(p.nama)} (Rp ${formatRupiah(p.harga_jual)})</option>`; });
+  }
 
   row.innerHTML = `
     <select class="form-control bundle-comp-select" onchange="calculateBundleSavings()" style="padding:0.45rem; font-size:0.85rem; border-radius:6px;">
@@ -34897,6 +34956,10 @@ function addBundleComponentRow(selectedProductId = '', qty = 1) {
     <button type="button" onclick="this.closest('.bundle-comp-row').remove(); calculateBundleSavings();" style="background:#fee2e2; border:1px solid #fca5a5; color:#dc2626; border-radius:6px; width:28px; height:28px; cursor:pointer; font-weight:bold;">&times;</button>
   `;
 
+  const pilih = row.querySelector('.bundle-comp-select');
+  if (contoh) pilih.replaceChildren(...[...contoh.cloneNode(true).childNodes]);
+  pilih.value = String(selectedProductId || '');
+  if (pilih.selectedIndex < 0) pilih.selectedIndex = 0;
   container.appendChild(row);
 }
 
@@ -35260,15 +35323,8 @@ async function initDesktopIntegration() {
       setInterval(async () => {
         try {
           let currentHash = '';
-          const snapshot = {};
-          for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k && k.startsWith('kasir_')) {
-              const val = localStorage.getItem(k) || '';
-              snapshot[k] = val;
-              currentHash += k + ':' + val.length + ';';
-            }
-          }
+          const snapshot = Gudang.semua();
+          Object.keys(snapshot).forEach(k => { currentHash += k + ':' + (snapshot[k] || '').length + ';'; });
           if (currentHash !== lastDbSnapshotHash) {
             lastDbSnapshotHash = currentHash;
             await window.desktopAPI.saveLocalDb(snapshot);
@@ -35843,6 +35899,9 @@ function openVoucherFullReportPreview() {
   // Bangun bagian per program voucher
   let sectionsHtml = '';
 
+  const tglJam = new Intl.DateTimeFormat('id-ID', { dateStyle: 'short', timeStyle: 'medium' });
+  const petaCust = new Map(), petaTx = new Map(transactions.map(t => [String(t.id), t]));
+  customers.forEach(c => [c.kode_anggota, c.id].forEach(k => { if (k && !petaCust.has(String(k))) petaCust.set(String(k), c); }));
   vouchersToReport.forEach((v, vIdx) => {
     const allocations = Array.isArray(v.allocations) ? v.allocations : [];
     let vTotalNominal = 0;
@@ -35853,7 +35912,7 @@ function openVoucherFullReportPreview() {
 
     let memberRows = '';
     allocations.forEach((alloc, aIdx) => {
-      const cust = customers.find(c => String(c.id) === String(alloc.anggotaId) || String(c.kode_anggota) === String(alloc.anggotaId));
+      const cust = petaCust.get(String(alloc.anggotaId));
       const instansi = cust ? (cust.instansi || cust.domisili || '-') : '-';
       const noHp = cust ? (cust.telepon || '-') : '-';
       const nom = Number(alloc.nominal) || 0;
@@ -35871,7 +35930,7 @@ function openVoucherFullReportPreview() {
       // Cari rincian transaksi belanja jika sudah diambil
       let purchasedItemsStr = '-';
       if (isUsed) {
-        const tx = alloc.txId ? transactions.find(t => String(t.id) === String(alloc.txId)) : null;
+        const tx = alloc.txId ? petaTx.get(String(alloc.txId)) : null;
         if (tx && Array.isArray(tx.items) && tx.items.length > 0) {
           purchasedItemsStr = tx.items.map(it => `${escapeHtml(it.nama || 'Produk')} (${it.qty || 1}x @Rp ${formatRupiah(it.harga || 0)})`).join(', ');
         } else {
@@ -35880,7 +35939,7 @@ function openVoucherFullReportPreview() {
       }
 
       const waktuKlaimStr = isUsed 
-        ? (alloc.tanggalAmbil ? new Date(alloc.tanggalAmbil).toLocaleString('id-ID') : 'Terklaim')
+        ? (alloc.tanggalAmbil ? tglJam.format(new Date(alloc.tanggalAmbil)) : 'Terklaim')
         : '-';
 
       const statusBadge = isUsed
