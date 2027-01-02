@@ -17094,7 +17094,9 @@ function renderTransactionsTableFromData(data) {
 
 // Render tombol pagination untuk tabel transaksi
 function renderTxPagination(totalPages, currentPage) {
-  const paginationEl = document.getElementById('transactions-pagination');
+  gambarTombolHalaman(document.getElementById('transactions-pagination'), totalPages, currentPage, page => { currentTxPage = page; renderTransactionsTable(); });
+}
+function gambarTombolHalaman(paginationEl, totalPages, currentPage, pergi) {
   if (!paginationEl) return;
   paginationEl.innerHTML = '';
 
@@ -17110,6 +17112,7 @@ function renderTxPagination(totalPages, currentPage) {
 
   const makeBtn = (label, page, active = false, disabled = false) => {
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.innerHTML = label;
     btn.style.cssText = btnStyle(active);
     if (disabled) {
@@ -17122,7 +17125,7 @@ function renderTxPagination(totalPages, currentPage) {
       btn.addEventListener('mouseleave', () => { btn.style.background = 'var(--bg-card, #fff)'; });
     }
     if (!disabled) {
-      btn.onclick = () => { currentTxPage = page; renderTransactionsTable(); };
+      btn.onclick = () => pergi(page);
     }
     return btn;
   };
@@ -21489,9 +21492,18 @@ function renderCustomersTable() {
   indeksVoucher = buatIndeksVoucher();
   try { return gambarTabelAnggota(); } finally { indeksVoucher = null; }
 }
+// Banyak anggota per halaman bisa dipilih dan diingat di komputer ini
+const perHalamanAnggota = () => { const n = Number(localStorage.getItem('kasir_anggota_per_halaman')); return [10, 25, 50].includes(n) ? n : 10; };
+function aturPerHalamanAnggota(n) { localStorage.setItem('kasir_anggota_per_halaman', String(n)); halamanAnggota = 1; renderCustomersTable(); }
+const pengurutNama = new Intl.Collator('id', { numeric: true, sensitivity: 'base' });
+const urutNamaAZ = daftar => [...daftar].sort((a, b) => pengurutNama.compare(a.nama || '', b.nama || ''));
+let halamanAnggota = 1, tandaFilterAnggota = '';
 function gambarTabelAnggota() {
   const tbody = document.getElementById('customer-table-body');
   if (!tbody) return;
+  const infoHalaman = document.getElementById('customers-page-info'), tombolHalaman = document.getElementById('customers-pagination');
+  if (infoHalaman) infoHalaman.textContent = '';
+  if (tombolHalaman) tombolHalaman.innerHTML = '';
   const search = document.getElementById('customer-search')?.value.toLowerCase().trim() || '';
   
   const clearBtn = document.getElementById('btn-clear-cust-search');
@@ -21662,17 +21674,24 @@ function gambarTabelAnggota() {
     return;
   }
   
-  // Semua anggota bisa dilihat: 50 dulu, sisanya lewat tombol di bawah tabel
-  const indeks = indeksVoucher;
-  const voucherMilik = c => { const tadi = indeksVoucher; indeksVoucher = indeks; try { return getCustomerCustomVouchers(c); } finally { indeksVoucher = tadi; } };
-  tampilSebagian(tbody, filtered, c => {
+  // Per halaman, urut nama A-Z. Kembali ke halaman 1 kalau pencarian atau filternya berubah
+  const tanda = [search, currentVoucherNameFilter, currentVoucherCategoryFilter, currentCustomerVoucherFilter].join('|');
+  if (tanda !== tandaFilterAnggota) { tandaFilterAnggota = tanda; halamanAnggota = 1; }
+  filtered = urutNamaAZ(filtered);
+  const perHalaman = perHalamanAnggota(), jumlahHalaman = Math.ceil(filtered.length / perHalaman), pilihanPer = document.getElementById('customers-per-page');
+  if (pilihanPer) pilihanPer.value = String(perHalaman);
+  halamanAnggota = Math.min(Math.max(1, halamanAnggota), jumlahHalaman);
+  const mulai = (halamanAnggota - 1) * perHalaman, sampai = Math.min(filtered.length, mulai + perHalaman);
+  if (infoHalaman) infoHalaman.textContent = `Menampilkan ${formatRupiah(mulai + 1)}–${formatRupiah(sampai)} dari ${formatRupiah(filtered.length)} anggota`;
+  if (jumlahHalaman > 1) gambarTombolHalaman(tombolHalaman, jumlahHalaman, halamanAnggota, h => { halamanAnggota = h; renderCustomersTable(); });
+  filtered.slice(mulai, sampai).forEach(c => {
     const tr = document.createElement('tr');
 
     let rewardColHtml = '';
     let actionButtonsHtml = '';
 
     // Ambil voucher custom untuk anggota ini
-    const cVouchers = voucherMilik(c);
+    const cVouchers = getCustomerCustomVouchers(c);
     const activeVouchers = cVouchers.filter(v => v.status === 'belum_diambil' && !v.isExpired);
     const claimedVouchers = cVouchers.filter(v => v.status === 'sudah_diambil');
     const totalVoucherRp = activeVouchers.reduce((sum, v) => sum + v.nominal, 0);
@@ -21814,7 +21833,7 @@ function gambarTabelAnggota() {
         ${actionButtonsHtml}
       </td>
     `;
-    return tr;
+    tbody.appendChild(tr);
   });
   if (typeof lucide !== 'undefined' && lucide.createIcons) {
     try { lucide.createIcons(); } catch(e) {}
@@ -22881,6 +22900,8 @@ function openCreateCustomVoucherModal() {
 
   const expContainer = document.getElementById('cv-expiry-date-container');
   if (expContainer) expContainer.style.display = 'none';
+  pilihanVoucher = new Map();
+  halamanVoucher = 1;
 
   // Render dropdown filter & list anggota di frame berikutnya agar UI tidak macet/freeze
   requestAnimationFrame(() => {
@@ -22944,76 +22965,86 @@ function populateCustomVoucherFilterDropdowns() {
 }
 
 function onCustomVoucherFilterChange() {
-  const search = document.getElementById('cv-search-member')?.value || '';
-  const filterInst = document.getElementById('cv-filter-instansi')?.value || '';
-  const filterAlm = document.getElementById('cv-filter-alamat')?.value || '';
-  renderCustomVoucherMembersList(search, filterInst, filterAlm);
+  renderCustomVoucherMembersList();
 }
 
-function renderCustomVoucherMembersList(keyword = '', filterInstansi = '', filterAlamat = '') {
-  const tbody = document.getElementById('cv-members-table-body');
+// Pilihan penerima disimpan di sini, bukan di tabel, supaya centang di halaman lain tidak hilang
+let pilihanVoucher = new Map(); // id anggota -> { pilih, nominal }
+let halamanVoucher = 1, tandaFilterVoucher = '';
+const NOMINAL_VOUCHER_AWAL = 10000;
+const pilihanUntuk = id => { let x = pilihanVoucher.get(id); if (!x) pilihanVoucher.set(id, x = { pilih: false, nominal: NOMINAL_VOUCHER_AWAL }); return x; };
+
+// Anggota yang cocok dengan pencarian dan filter di dialog voucher
+function anggotaTersaringVoucher() {
+  const isi = id => (document.getElementById(id)?.value || '').trim().toLowerCase();
+  const cari = isi('cv-search-member'), instansi = isi('cv-filter-instansi'), alamat = isi('cv-filter-alamat');
+  const ada = v => String(v || '').toLowerCase().includes(cari), sama = (v, t) => !t || String(v || '').trim().toLowerCase() === t;
+  const pilihanSaja = document.getElementById('cv-pilihan-saja')?.checked === true;
+  return { tanda: [cari, instansi, alamat, pilihanSaja].join('|'), daftar: urutNamaAZ(customers.filter(c => c && c.id && (!pilihanSaja || pilihanVoucher.get(c.id)?.pilih) && (!cari || ada(c.nama) || ada(c.kode_anggota) || ada(c.instansi) || ada(c.telepon) || ada(c.domisili)) && sama(c.instansi, instansi) && sama(c.domisili, alamat))) };
+}
+
+// 10 anggota per halaman. Pilih Semua tetap berlaku untuk semua halaman
+function renderCustomVoucherMembersList() {
+  const tbody = document.getElementById('cv-members-table-body'), tombol = document.getElementById('cv-pagination');
   if (!tbody) return;
-
   populateCustomVoucherFilterDropdowns();
-
-  const search = (keyword || '').toLowerCase().trim();
-  const targetInstansi = (filterInstansi || (document.getElementById('cv-filter-instansi')?.value || '')).trim().toLowerCase();
-  const targetAlamat = (filterAlamat || (document.getElementById('cv-filter-alamat')?.value || '')).trim().toLowerCase();
-
-  let filtered = customers.filter(c => {
-    const matchSearch = !search || (
-      (c.nama && c.nama.toLowerCase().includes(search)) ||
-      (c.kode_anggota && c.kode_anggota.toLowerCase().includes(search)) ||
-      (c.instansi && c.instansi.toLowerCase().includes(search)) ||
-      (c.telepon && c.telepon.toLowerCase().includes(search)) ||
-      (c.domisili && c.domisili.toLowerCase().includes(search))
-    );
-    const matchInstansi = !targetInstansi || (c.instansi && c.instansi.toLowerCase() === targetInstansi);
-    const matchAlamat = !targetAlamat || (c.domisili && c.domisili.toLowerCase() === targetAlamat);
-
-    return matchSearch && matchInstansi && matchAlamat;
-  });
-
+  const { tanda, daftar } = anggotaTersaringVoucher();
+  const tombolPilih = document.getElementById('cv-btn-pilih-semua');
+  if (tombolPilih) tombolPilih.textContent = `Pilih Semua (${formatRupiah(daftar.length)})`;
+  if (tanda !== tandaFilterVoucher) { tandaFilterVoucher = tanda; halamanVoucher = 1; }
+  if (tombol) tombol.innerHTML = '';
   tbody.innerHTML = '';
-  if (filtered.length === 0) {
+  if (!daftar.length) {
     tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; padding: 1rem; color: var(--text-muted);">Tidak ada anggota ditemukan dengan kriteria filter.</td></tr>`;
+    perbaruiJumlahVoucher();
     return;
   }
-
-  // Semua anggota harus ada di daftar, karena yang dicentang di sinilah yang menerima voucher
+  const per = 10, jumlahHalaman = Math.ceil(daftar.length / per);
+  halamanVoucher = Math.min(Math.max(1, halamanVoucher), jumlahHalaman);
   const wadah = document.createDocumentFragment();
-  filtered.forEach(c => {
-    const custId = c.id;
-    const kode = c.kode_anggota || c.id;
-    const tr = document.createElement('tr');
+  daftar.slice((halamanVoucher - 1) * per, halamanVoucher * per).forEach(c => {
+    const p = pilihanUntuk(c.id), tr = document.createElement('tr');
     tr.style.borderBottom = '1px solid var(--border-color)';
     tr.innerHTML = `
       <td style="text-align: center; padding: 0.45rem;">
-        <input type="checkbox" class="cv-member-check" data-id="${custId}" data-name="${encodeURIComponent(c.nama)}" checked style="accent-color: #ea580c;">
+        <input type="checkbox" class="cv-member-check" data-id="${escapeHtml(c.id)}" ${p.pilih ? 'checked' : ''} style="accent-color: #ea580c;">
       </td>
       <td style="padding: 0.45rem;">
         <div style="font-weight: 700; color: var(--text-main);">${escapeHtml(c.nama)}</div>
-        <div style="font-size: 0.72rem; color: var(--text-muted); font-family: monospace;">${kode} ${c.domisili ? '&bull; 📍 ' + c.domisili : ''}</div>
+        <div style="font-size: 0.72rem; color: var(--text-muted); font-family: monospace;">${escapeHtml(c.kode_anggota || c.id)} ${c.domisili ? '&bull; 📍 ' + escapeHtml(c.domisili) : ''}</div>
       </td>
       <td style="padding: 0.45rem; color: var(--text-muted); font-size: 0.78rem;">
         ${escapeHtml(c.instansi || '-')}
       </td>
       <td style="text-align: right; padding: 0.45rem;">
-        <input type="text" class="cv-member-nominal" data-id="${custId}" placeholder="10.000" value="10.000" oninput="formatQuickVoucherNominal(this)" style="width: 100%; max-width: 120px; text-align: right; font-weight: 700; padding: 0.25rem 0.45rem; border-radius: 6px; border: 1px solid var(--border-color); font-size: 0.82rem;">
+        <input type="text" class="cv-member-nominal" data-id="${escapeHtml(c.id)}" placeholder="10.000" value="${p.nominal ? formatRupiah(p.nominal) : ''}" style="width: 100%; max-width: 120px; text-align: right; font-weight: 700; padding: 0.25rem 0.45rem; border-radius: 6px; border: 1px solid var(--border-color); font-size: 0.82rem;">
       </td>
     `;
+    tr.querySelector('.cv-member-check').onchange = e => { pilihanUntuk(c.id).pilih = e.target.checked; perbaruiJumlahVoucher(); };
+    tr.querySelector('.cv-member-nominal').oninput = e => { formatQuickVoucherNominal(e.target); pilihanUntuk(c.id).nominal = parseInt(e.target.value.replace(/\D/g, '')) || 0; perbaruiJumlahVoucher(); };
     wadah.appendChild(tr);
   });
   tbody.appendChild(wadah);
+  if (jumlahHalaman > 1) gambarTombolHalaman(tombol, jumlahHalaman, halamanVoucher, h => { halamanVoucher = h; renderCustomVoucherMembersList(); });
+  perbaruiJumlahVoucher();
+}
+
+const penerimaVoucher = () => customers.filter(c => c && pilihanVoucher.get(c.id)?.pilih);
+function perbaruiJumlahVoucher() {
+  const el = document.getElementById('cv-jumlah-pilihan');
+  if (!el) return;
+  const p = penerimaVoucher();
+  el.textContent = p.length ? `${formatRupiah(p.length)} dari ${formatRupiah(customers.length)} anggota dipilih, total Rp ${formatRupiah(p.reduce((a, c) => a + pilihanVoucher.get(c.id).nominal, 0))}` : 'Belum ada anggota yang dipilih';
 }
 
 function filterCustomVoucherMemberList(val) {
   onCustomVoucherFilterChange();
 }
 
+// Berlaku untuk semua anggota yang cocok dengan filter, termasuk yang ada di halaman lain
 function toggleSelectAllMembersVoucher(select) {
-  const checkboxes = document.querySelectorAll('.cv-member-check');
-  checkboxes.forEach(cb => { cb.checked = select; });
+  anggotaTersaringVoucher().daftar.forEach(c => { pilihanUntuk(c.id).pilih = select; });
+  renderCustomVoucherMembersList();
 }
 
 function formatQuickVoucherNominal(input) {
@@ -23033,10 +23064,9 @@ function applyQuickNominalToAll() {
     return;
   }
 
-  const inputs = document.querySelectorAll('.cv-member-nominal');
-  inputs.forEach(inp => {
-    inp.value = nominalVal;
-  });
+  const nominal = parseInt(nominalVal.replace(/\D/g, '')) || 0;
+  anggotaTersaringVoucher().daftar.forEach(c => { pilihanUntuk(c.id).nominal = nominal; });
+  renderCustomVoucherMembersList();
 }
 
 async function saveCustomVoucher(event) {
@@ -23058,36 +23088,18 @@ async function saveCustomVoucher(event) {
     return;
   }
 
-  // Ambil alokasi anggota terpilih
-  const checkboxes = document.querySelectorAll('.cv-member-check:checked');
-  if (checkboxes.length === 0) {
+  // Ambil semua anggota terpilih, termasuk yang ada di halaman lain
+  const penerima = penerimaVoucher();
+  if (penerima.length === 0) {
     alert("Pilih minimal 1 anggota penerima voucher!");
     return;
   }
-
-  const allocations = [];
-  checkboxes.forEach(cb => {
-    const custId = cb.getAttribute('data-id');
-    const custName = decodeURIComponent(cb.getAttribute('data-name') || '');
-    const nominalInp = document.querySelector(`.cv-member-nominal[data-id="${custId}"]`);
-    const nominalClean = nominalInp ? parseInt(nominalInp.value.replace(/\D/g, '')) || 0 : 0;
-
-    if (nominalClean > 0) {
-      allocations.push({
-        anggotaId: custId,
-        anggotaNama: custName,
-        nominal: nominalClean,
-        status: 'belum_diambil',
-        tanggalAmbil: null,
-        txId: null
-      });
-    }
-  });
-
-  if (allocations.length === 0) {
-    alert("Nominal voucher untuk anggota terpilih harus lebih dari Rp 0!");
+  const kosong = penerima.filter(c => !(pilihanVoucher.get(c.id).nominal > 0));
+  if (kosong.length) {
+    alert(`Nominal voucher belum diisi untuk ${kosong.length} anggota terpilih:\n${kosong.slice(0, 5).map(c => '• ' + c.nama).join('\n')}${kosong.length > 5 ? '\n• ...' : ''}`);
     return;
   }
+  const allocations = penerima.map(c => ({ anggotaId: c.id, anggotaNama: c.nama, nominal: pilihanVoucher.get(c.id).nominal, status: 'belum_diambil', tanggalAmbil: null, txId: null }));
 
   if (!(await showAppConfirm(`Voucher "${namaVoucher}" akan diberikan ke ${allocations.length} anggota.\nTotal nilainya Rp ${formatRupiah(allocations.reduce((a, x) => a + x.nominal, 0))}.\n\nLanjutkan?`, { title: 'Buat Voucher', confirmText: 'Ya, Berikan', confirmClass: 'btn btn-primary', icon: '🎟️' }))) return;
 

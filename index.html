@@ -2100,6 +2100,13 @@
                 </tbody>
               </table>
             </div>
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.9rem;">
+              <div id="customers-page-info" style="font-size: 0.84rem; color: var(--text-muted);"></div>
+              <div id="customers-pagination" style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;"></div>
+              <label style="display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; font-size: 0.84rem; color: var(--text-muted);">Per halaman
+                <select id="customers-per-page" onchange="aturPerHalamanAnggota(this.value)" style="padding: 0.3rem 0.5rem; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-surface); color: var(--text-main); font-weight: 700;"><option>10</option><option>25</option><option>50</option></select>
+              </label>
+            </div>
           </div>
         </div>
 
@@ -7203,13 +7210,13 @@
                     </div>
                     <!-- Quick apply all nominal -->
                     <div style="display: flex; align-items: center; gap: 0.4rem;">
-                      <input type="text" id="cv-quick-nominal" placeholder="Nominal Rp..." style="width: 110px; font-size: 0.8rem; padding: 0.25rem 0.45rem; border-radius: 6px; border: 1px solid var(--border-color);" oninput="formatQuickVoucherNominal(this)">
+                      <input type="text" id="cv-quick-nominal" onkeydown="if (event.key === 'Enter') { event.preventDefault(); applyQuickNominalToAll(); }" placeholder="Nominal Rp..." style="width: 110px; font-size: 0.8rem; padding: 0.25rem 0.45rem; border-radius: 6px; border: 1px solid var(--border-color);" oninput="formatQuickVoucherNominal(this)">
                       <button type="button" class="btn btn-secondary btn-sm" onclick="applyQuickNominalToAll()" style="font-size: 0.74rem; padding: 0.25rem 0.55rem; font-weight: 700;">Terapkan Semua</button>
                     </div>
                   </div>
 
                   <div style="display: flex; gap: 0.5rem; margin-bottom: 0.5rem; align-items: center; flex-wrap: wrap;">
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="toggleSelectAllMembersVoucher(true)" style="font-size: 0.74rem; padding: 0.25rem 0.55rem; font-weight: 700;">Pilih Semua</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="cv-btn-pilih-semua" onclick="toggleSelectAllMembersVoucher(true)" style="font-size: 0.74rem; padding: 0.25rem 0.55rem; font-weight: 700;">Pilih Semua</button>
                     <button type="button" class="btn btn-secondary btn-sm" onclick="toggleSelectAllMembersVoucher(false)" style="font-size: 0.74rem; padding: 0.25rem 0.55rem; font-weight: 700;">Hapus Semua</button>
                     
                     <!-- Filter Sortir Berdasarkan Instansi -->
@@ -7222,11 +7229,11 @@
                       <option value="">Semua Alamat</option>
                     </select>
 
-                    <input type="text" id="cv-search-member" placeholder="Cari nama anggota..." oninput="onCustomVoucherFilterChange()" style="margin-left: auto; width: 170px; font-size: 0.78rem; padding: 0.25rem 0.5rem; border-radius: 6px; border: 1px solid var(--border-color);">
+                    <input type="text" id="cv-search-member" onkeydown="if (event.key === 'Enter') event.preventDefault()" placeholder="Cari nama anggota..." oninput="onCustomVoucherFilterChange()" style="margin-left: auto; width: 170px; font-size: 0.78rem; padding: 0.25rem 0.5rem; border-radius: 6px; border: 1px solid var(--border-color);">
                   </div>
 
                   <!-- Tabel Anggota Penerima -->
-                  <div style="border: 1px solid var(--border-color); border-radius: 12px; max-height: 240px; overflow-y: auto; background: var(--bg-card);">
+                  <div style="border: 1px solid var(--border-color); border-radius: 12px; max-height: 330px; overflow-y: auto; background: var(--bg-card);">
                     <table style="width: 100%; border-collapse: collapse; font-size: 0.82rem;">
                       <thead style="background: var(--bg-surface-elevated); position: sticky; top: 0; z-index: 10;">
                         <tr style="border-bottom: 1px solid var(--border-color);">
@@ -7240,6 +7247,13 @@
                         <!-- Diisi dinamis oleh JS -->
                       </tbody>
                     </table>
+                  </div>
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.6rem;">
+                    <div>
+                      <div id="cv-jumlah-pilihan" style="font-size: 0.84rem; font-weight: 700; color: var(--text-main);"></div>
+                      <label style="display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; margin: 0.25rem 0 0; cursor: pointer; color: var(--text-main);"><input type="checkbox" id="cv-pilihan-saja" onchange="onCustomVoucherFilterChange()" style="accent-color: #ea580c;">Lihat yang dipilih saja</label>
+                    </div>
+                    <div id="cv-pagination" style="display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap;"></div>
                   </div>
                 </div>
 

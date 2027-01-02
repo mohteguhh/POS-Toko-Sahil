@@ -1,6 +1,6 @@
 {
-  "version": "1.2.9",
-  "releaseName": "v1.2.9",
+  "version": "1.3.0",
+  "releaseName": "v1.3.0",
   "releasedAt": "2027-01-02",
-  "description": "Semua anggota bisa dilihat di Daftar Anggota. Hutang pelanggan bisa dimasukkan massal dari Excel lewat Buku Hutang, lengkap dengan contoh file dan export. Upload terakhir bisa dibatalkan."
+  "description": "Daftar Anggota tampil 10 per halaman dan urut A-Z. Buat Voucher Custom mengingat centang dan nominal di semua halaman, dan Pilih Semua mencentang semua anggota yang tersaring."
 }
