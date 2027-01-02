@@ -21662,22 +21662,17 @@ function gambarTabelAnggota() {
     return;
   }
   
-  const customersToRender = filtered.slice(0, 50);
-  
-  if (filtered.length > 50) {
-    const infoTr = document.createElement('tr');
-    infoTr.innerHTML = `<td colspan="8" style="text-align: center; color: var(--text-muted); font-size: 0.85rem; padding: 0.5rem; background: var(--bg-body);">Ditemukan ${filtered.length} anggota. Menampilkan 50 teratas.</td>`;
-    tbody.appendChild(infoTr);
-  }
-  
-  customersToRender.forEach(c => {
+  // Semua anggota bisa dilihat: 50 dulu, sisanya lewat tombol di bawah tabel
+  const indeks = indeksVoucher;
+  const voucherMilik = c => { const tadi = indeksVoucher; indeksVoucher = indeks; try { return getCustomerCustomVouchers(c); } finally { indeksVoucher = tadi; } };
+  tampilSebagian(tbody, filtered, c => {
     const tr = document.createElement('tr');
 
     let rewardColHtml = '';
     let actionButtonsHtml = '';
 
     // Ambil voucher custom untuk anggota ini
-    const cVouchers = getCustomerCustomVouchers(c);
+    const cVouchers = voucherMilik(c);
     const activeVouchers = cVouchers.filter(v => v.status === 'belum_diambil' && !v.isExpired);
     const claimedVouchers = cVouchers.filter(v => v.status === 'sudah_diambil');
     const totalVoucherRp = activeVouchers.reduce((sum, v) => sum + v.nominal, 0);
@@ -21819,7 +21814,7 @@ function gambarTabelAnggota() {
         ${actionButtonsHtml}
       </td>
     `;
-    tbody.appendChild(tr);
+    return tr;
   });
   if (typeof lucide !== 'undefined' && lucide.createIcons) {
     try { lucide.createIcons(); } catch(e) {}
@@ -22985,11 +22980,9 @@ function renderCustomVoucherMembersList(keyword = '', filterInstansi = '', filte
     return;
   }
 
-  // Optimasi Performa: Jika anggota sangat banyak, batasi render 100 baris pertama untuk kelancaran DOM
-  const MAX_DISPLAY = 100;
-  const displayList = filtered.slice(0, MAX_DISPLAY);
-
-  displayList.forEach(c => {
+  // Semua anggota harus ada di daftar, karena yang dicentang di sinilah yang menerima voucher
+  const wadah = document.createDocumentFragment();
+  filtered.forEach(c => {
     const custId = c.id;
     const kode = c.kode_anggota || c.id;
     const tr = document.createElement('tr');
@@ -23009,18 +23002,9 @@ function renderCustomVoucherMembersList(keyword = '', filterInstansi = '', filte
         <input type="text" class="cv-member-nominal" data-id="${custId}" placeholder="10.000" value="10.000" oninput="formatQuickVoucherNominal(this)" style="width: 100%; max-width: 120px; text-align: right; font-weight: 700; padding: 0.25rem 0.45rem; border-radius: 6px; border: 1px solid var(--border-color); font-size: 0.82rem;">
       </td>
     `;
-    tbody.appendChild(tr);
+    wadah.appendChild(tr);
   });
-
-  if (filtered.length > MAX_DISPLAY) {
-    const noteTr = document.createElement('tr');
-    noteTr.innerHTML = `
-      <td colspan="4" style="text-align:center; padding: 0.6rem; background: #fff7ed; color: #c2410c; font-size: 0.78rem; font-weight: 700;">
-        ⚡ Menampilkan ${MAX_DISPLAY} dari total ${filtered.length} anggota untuk menjaga kecepatan aplikasi. Gunakan pencarian atau filter instansi/alamat di atas untuk menjangkau anggota lainnya.
-      </td>
-    `;
-    tbody.appendChild(noteTr);
-  }
+  tbody.appendChild(wadah);
 }
 
 function filterCustomVoucherMemberList(val) {
@@ -23055,7 +23039,7 @@ function applyQuickNominalToAll() {
   });
 }
 
-function saveCustomVoucher(event) {
+async function saveCustomVoucher(event) {
   event.preventDefault();
 
   const namaVoucher = (document.getElementById('cv-name')?.value || '').trim();
@@ -23104,6 +23088,8 @@ function saveCustomVoucher(event) {
     alert("Nominal voucher untuk anggota terpilih harus lebih dari Rp 0!");
     return;
   }
+
+  if (!(await showAppConfirm(`Voucher "${namaVoucher}" akan diberikan ke ${allocations.length} anggota.\nTotal nilainya Rp ${formatRupiah(allocations.reduce((a, x) => a + x.nominal, 0))}.\n\nLanjutkan?`, { title: 'Buat Voucher', confirmText: 'Ya, Berikan', confirmClass: 'btn btn-primary', icon: '🎟️' }))) return;
 
   const newVoucher = {
     id: 'VCH-' + Date.now(),
@@ -23377,6 +23363,218 @@ async function batalkanUploadVoucher() {
   tutupVoucherExcel();
   const sisa = t.baru.length + t.ubah.length - tarik - balik;
   alert(`✅ Upload dibatalkan. ${tarik} voucher ditarik, ${balik} nominal dikembalikan.` + (sisa ? `\n${sisa} tidak diubah karena sudah dipakai atau sudah diedit.` : ''));
+}
+
+// ─── HUTANG PELANGGAN MASSAL LEWAT EXCEL ───
+const KOLOM_HUTANG_EXCEL = ['ID Anggota', 'Nama Pelanggan *', 'No HP', 'Jumlah Hutang (Rp) *', 'Sudah Dibayar (Rp)', 'Tanggal Hutang', 'Jatuh Tempo', 'Keterangan', 'Sisa (Rp)', 'No Transaksi'];
+const KUNCI_UPLOAD_HUTANG = 'kasir_upload_hutang_terakhir';
+
+function bukaHutangExcel() {
+  const m = document.getElementById('hutang-excel-modal');
+  if (!m) return;
+  m.style.display = 'flex'; m.classList.add('active');
+  const t = safeJsonParse(KUNCI_UPLOAD_HUTANG, null);
+  document.getElementById('hx-batal').style.display = t && t.waktu ? 'flex' : 'none';
+  if (t && t.waktu) document.getElementById('hx-batal-info').textContent = `Upload terakhir di komputer ini: ${formatDateTimeIndo(t.waktu)}, ${t.ids.length} hutang`;
+}
+function tutupHutangExcel() {
+  const m = document.getElementById('hutang-excel-modal');
+  if (m) { m.style.display = 'none'; m.classList.remove('active'); }
+}
+
+function lembarHutang(baris) {
+  const ws = XLSX.utils.aoa_to_sheet([KOLOM_HUTANG_EXCEL, ...baris]);
+  ws['!cols'] = [18, 28, 17, 21, 19, 16, 14, 36, 14, 20].map(w => ({ wch: w }));
+  baris.forEach((b, i) => {
+    ['D', 'E', 'I'].forEach(k => { const c = ws[k + (i + 2)]; if (c && c.t === 'n') c.z = '#,##0'; });
+    [['F', 5], ['G', 6]].forEach(([k, n]) => { const c = ws[k + (i + 2)]; if (c && /^\d{4}-\d{2}-\d{2}/.test(String(b[n]))) { c.t = 'n'; c.v = serialExcel(b[n]); c.z = 'dd/mm/yyyy'; delete c.w; } });
+  });
+  return ws;
+}
+function simpanExcelHutang(baris, nama, contoh) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, lembarHutang(baris), 'Hutang');
+  const p = XLSX.utils.aoa_to_sheet([
+    ['CARA MENGISI HUTANG PELANGGAN'], [''],
+    ['1. Isi di lembar "Hutang". Satu baris = satu hutang. Jangan ubah judul kolomnya. Baris bertulisan (contoh) tidak ikut dimasukkan.'],
+    ['2. Wajib diisi: Nama Pelanggan dan Jumlah Hutang. Kolom lain boleh kosong.'],
+    ['3. ID Anggota: lihat di lembar "Daftar Anggota". Wajib diisi kalau ada dua anggota yang namanya sama.'],
+    ['4. Jumlah Hutang: hutang awalnya, ketik angkanya saja, misalnya 150000.'],
+    ['5. Sudah Dibayar: cicilan yang sudah dibayar sebelum memakai aplikasi. Yang dicatat di aplikasi adalah sisanya.'],
+    ['6. Tanggal: tanggal/bulan/tahun, misalnya 25/12/2026. Kalau Tanggal Hutang kosong, dipakai tanggal hari ini.'],
+    ['7. Pelanggan yang belum terdaftar akan ditawarkan untuk didaftarkan sebagai anggota baru.'],
+    ['8. Hutang yang sama persis (nama, tanggal, jumlah, dan keterangan) tidak dimasukkan dua kali, jadi aman kalau file ter-upload ulang.'],
+    ['9. Hutang dari upload ini tidak mengubah uang laci, omzet, maupun stok.'],
+    ['10. Kolom Sisa dan No Transaksi diisi aplikasi saat export. Biarkan kosong.']
+  ]);
+  p['!cols'] = [{ wch: 125 }];
+  XLSX.utils.book_append_sheet(wb, p, 'Petunjuk');
+  if (contoh) {
+    const a = XLSX.utils.aoa_to_sheet([['ID Anggota', 'Nama Anggota', 'No HP', 'Alamat'], ...urutAnggota().map(c => [kodeAnggota(c), c.nama, String(c.telepon || ''), c.domisili || c.alamat || ''])]);
+    a['!cols'] = [18, 30, 18, 34].map(w => ({ wch: w }));
+    XLSX.utils.book_append_sheet(wb, a, 'Daftar Anggota');
+  }
+  XLSX.writeFile(wb, nama);
+}
+
+function unduhContohHutang() {
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba muat ulang aplikasi.'); return; }
+  const hari = n => { const d = new Date(); d.setDate(d.getDate() + n); return getLocalISODate(d).slice(0, 10); };
+  simpanExcelHutang([
+    ['', 'Budi (contoh)', '081234567890', 150000, 50000, hari(-20), hari(10), 'Belanja sembako', '', ''],
+    ['', 'Siti (contoh)', '', 75000, '', hari(-5), '', 'Bon rokok dan kopi', '', ''],
+    ['', 'Siti (contoh)', '', 200000, '', hari(-40), hari(-10), 'Pinjam uang', '', '']
+  ], 'Contoh_Upload_Hutang.xlsx', true);
+}
+
+async function exportHutangExcel() {
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba muat ulang aplikasi.'); return; }
+  await ensureFullTxHistory(true);
+  const n = v => Number(v) || 0;
+  const baris = transactions.filter(t => t && n(t.sisa_piutang) > 0).sort((a, b) => txTimeMs(b.waktu) - txTimeMs(a.waktu)).map(t => {
+    const c = anggotaTransaksi(t), awal = n(t.hutang_awal) || n(t.total), ket = t.keterangan_manual || t.catatan_bon || (Array.isArray(t.items) ? t.items.map(i => `${i.nama} x${i.qty}`).join(', ') : '');
+    return [c ? kodeAnggota(c) : '', t.nama_pelanggan || '', String((c && c.telepon) || t.telepon_pelanggan || ''), awal, Math.max(0, awal - n(t.sisa_piutang)), parseTxDateStr(t.waktu).slice(0, 10), t.jatuh_tempo ? String(t.jatuh_tempo).slice(0, 10) : '', ket, n(t.sisa_piutang), String(t.id)];
+  });
+  if (!baris.length) { alert('Tidak ada hutang yang belum lunas.'); return; }
+  simpanExcelHutang(baris, `Hutang_Belum_Lunas_${getLocalISODate().slice(0, 10)}.xlsx`, false);
+}
+
+// Baca baris Excel menjadi rencana, belum mengubah data apa pun
+function rencanaImporHutang(rows) {
+  const kunci = s => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+  const pNama = /^nama(pelanggan|anggota|member|konsumen)?$/, pJumlah = /^(jumlahhutang|hutang|jumlah|totalhutang|nominal)/;
+  const kepala = rows.findIndex(r => Array.isArray(r) && r.some(x => pNama.test(kunci(x))) && r.some(x => pJumlah.test(kunci(x))));
+  if (kepala < 0) return { galat: 'Kolom "Nama Pelanggan" dan "Jumlah Hutang" tidak ditemukan. Pakai file dari tombol "Unduh Contoh".' };
+  const cari = p => rows[kepala].findIndex(x => p.test(kunci(x)));
+  const k = { id: cari(/^(id|kode)(anggota|member|pelanggan)$/), nama: cari(pNama), hp: cari(/^(nohp|hp|nomorhp|telepon|notelepon|notelp|wa|nowa)/), jumlah: cari(pJumlah), bayar: cari(/^(sudahdibayar|dibayar|dp|uangmuka|cicilan)/), tgl: cari(/^(tanggal|tanggalhutang|tgl|tglhutang)$/), tempo: cari(/^(jatuhtempo|tempo)/), ket: cari(/^(keterangan|catatan)/), no: cari(/^notransaksi$/) };
+  const ids = petaIdAnggota(), rapi = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase(), bersih = s => String(s || '').replace(/[<>"`]/g, '').replace(/\s+/g, ' ').trim(), hariIni = getLocalISODate().slice(0, 10), n = v => Number(v) || 0;
+  const perNama = new Map(); customers.forEach(c => { if (c && c.nama) { const x = rapi(c.nama); perNama.set(x, [...(perNama.get(x) || []), c]); } });
+  const nomor = new Set(transactions.map(t => t && String(t.id)));
+  // Hutang manual yang sudah ada, untuk mengenali file yang di-upload ulang
+  const ada = new Set();
+  transactions.forEach(t => { if (!t || !t.is_manual_debt) return; const x = `${rapi(t.nama_pelanggan)}|${n(t.hutang_awal) || n(t.total)}|${rapi(t.keterangan_manual || t.catatan_bon)}|`; ada.add(x + parseTxDateStr(t.waktu).slice(0, 10)); ada.add(x); });
+  const h = { baru: [], anggotaBaru: new Map(), sudahAda: 0, lunas: 0, lewat: [] }, diFile = new Map();
+  rows.slice(kepala + 1).forEach((r, i) => {
+    const mentah = x => (x >= 0 && r[x] !== undefined && r[x] !== null ? r[x] : ''), ambil = x => String(mentah(x)).trim();
+    const no = kepala + i + 2, idT = ambil(k.id), namaT = bersih(ambil(k.nama)), lewat = x => h.lewat.push(`Baris ${no}${namaT || idT ? ` (${namaT || idT})` : ''}: ${x}`);
+    if (!idT && !namaT) { if (ambil(k.jumlah)) lewat('nama pelanggan kosong'); return; }
+    if (/\(contoh\)/i.test(namaT)) return;
+    if (k.no >= 0 && ambil(k.no) && nomor.has(ambil(k.no))) { h.sudahAda++; return; }
+    if (ambil(k.jumlah) === '') return lewat('jumlah hutang kosong');
+    const jumlah = bacaNominalExcel(mentah(k.jumlah));
+    if (jumlah === null || jumlah < 0) return lewat(`jumlah "${ambil(k.jumlah)}" tidak terbaca`);
+    if (jumlah < 100) return lewat(`jumlah Rp ${jumlah} terlalu kecil. Tulis 10000, bukan 10.000`);
+    const bayar = ambil(k.bayar) === '' ? 0 : bacaNominalExcel(mentah(k.bayar));
+    if (bayar === null || bayar < 0) return lewat(`"Sudah Dibayar" tidak terbaca: ${ambil(k.bayar)}`);
+    if (bayar > jumlah) return lewat('yang sudah dibayar lebih besar dari hutangnya');
+    if (bayar === jumlah) { h.lunas++; return; }
+    const tgl = bacaTanggalExcel(mentah(k.tgl)), tempo = bacaTanggalExcel(mentah(k.tempo));
+    if (tgl === null || tgl === 'selamanya') return lewat(`tanggal hutang "${ambil(k.tgl)}" tidak terbaca, tulis seperti 25/12/2026`);
+    if (tgl && tgl > hariIni) return lewat(`tanggal hutang ${tglVoucher(tgl)} belum terjadi`);
+    if (tempo === null) return lewat(`jatuh tempo "${ambil(k.tempo)}" tidak terbaca, tulis seperti 25/12/2026`);
+    const jatuh = tempo === 'selamanya' ? '' : tempo;
+    if (jatuh && jatuh < (tgl || hariIni)) return lewat('jatuh tempo lebih awal dari tanggal hutangnya');
+    let c = null;
+    if (idT) {
+      c = ids.get(idT.toLowerCase());
+      if (!c) return lewat(`ID ${idT} tidak terdaftar`);
+      if (namaT && rapi(namaT) !== rapi(c.nama)) return lewat(`ID ${idT} milik ${c.nama}, bukan ${namaT}`);
+    } else {
+      const s = perNama.get(rapi(namaT)) || [], hp = ambil(k.hp), cocok = s.length > 1 && hp ? s.filter(x => samaHp(x.telepon, hp)) : s;
+      if (cocok.length > 1 || (s.length > 1 && !cocok.length)) return lewat(`ada ${s.length} anggota bernama sama, isi ID Anggota`);
+      c = cocok[0] || null;
+    }
+    const nama = c ? c.nama : namaT, ket = bersih(ambil(k.ket)) || 'Hutang lama', tanda = `${rapi(nama)}|${jumlah}|${rapi(ket)}|${tgl}`;
+    if (ada.has(tanda)) { h.sudahAda++; return; }
+    if (diFile.has(tanda)) return lewat(`sama persis dengan baris ${diFile.get(tanda)}. Kalau memang dua hutang, bedakan keterangannya`);
+    diFile.set(tanda, no);
+    if (!c && !h.anggotaBaru.has(rapi(nama))) h.anggotaBaru.set(rapi(nama), { nama, telepon: '' });
+    if (!c && !h.anggotaBaru.get(rapi(nama)).telepon) h.anggotaBaru.get(rapi(nama)).telepon = rapikanHp(ambil(k.hp));
+    h.baru.push({ c, nama, kunciNama: rapi(nama), hp: rapikanHp(ambil(k.hp)), jumlah, bayar, sisa: jumlah - bayar, tgl: tgl || hariIni, jatuh: jatuh || null, ket });
+  });
+  return h;
+}
+
+function kirimTransaksiMassal(peta) {
+  if (!firebaseDb) return;
+  const kunci = Object.keys(peta);
+  for (let i = 0; i < kunci.length; i += 300) { const u = {}; kunci.slice(i, i + 300).forEach(x => { u[x] = peta[x]; }); firebaseDb.ref('/').update(u).catch(e => console.warn('Upload hutang akan dikirim lagi nanti:', e && e.message)); }
+}
+function segarkanSetelahHutang() {
+  saveTransactionsLocally();
+  renderCustomerDebtBook(); renderTransactionsTable(); updateAnalytics();
+}
+
+// Yang dicatat adalah SISA hutangnya dan tanpa pembayaran, supaya uang laci dan omzet tidak ikut berubah
+function terapkanImporHutang(h) {
+  const kirim = {}, ids = [], anggota = [];
+  h.anggotaBaru.forEach((a, kn) => {
+    const id = 'CUST-' + Date.now().toString().slice(-8) + Math.floor(Math.random() * 1e6).toString().padStart(6, '0');
+    const c = { id, kode_anggota: id, nama: a.nama, instansi: '', domisili: '', alamat: '', telepon: a.telepon || '', poin: 0, saldo_tabungan: 0, tabungan_aktif: false, pin_tabungan: '', isVoucherEligible: true, voucherUsage: {}, customVouchers: [] };
+    customers.push(c); anggota.push(id); h.baru.forEach(d => { if (!d.c && d.kunciNama === kn) d.c = c; });
+    kirim[getStorePath('customers/' + id)] = JSON.parse(JSON.stringify(c));
+  });
+  const masuk = h.baru.map((d, i) => {
+    const waktu = d.tgl === getLocalISODate().slice(0, 10) ? new Date() : new Date(`${d.tgl}T12:00:00`); // hutang hari ini jangan bertanggal nanti siang
+    if (waktu.getTime() < Date.now() - 60000) waktu.setSeconds(i % 3600);
+    const [y, b, t] = d.tgl.split('-'), jam = waktu.toTimeString().slice(0, 8).replace(/:/g, '');
+    const tx = {
+      id: uniqueTxId(`${jam}${t}${b}${y.slice(-2)}`), waktu: waktu.toISOString(), items: [], total: d.sisa, bayar: 0, kembalian: 0, metode_pembayaran: 'Manual', kasir: activeCashier || 'Admin', status_pembayaran: 'Bon',
+      nama_pelanggan: d.c.nama, id_pelanggan: kodeAnggota(d.c), telepon_pelanggan: d.c.telepon || d.hp || '', sisa_piutang: d.sisa, jatuh_tempo: d.jatuh,
+      catatan_bon: d.ket + (d.bayar ? ` (hutang awal Rp ${formatRupiah(d.jumlah)}, sudah dibayar Rp ${formatRupiah(d.bayar)})` : ''), keterangan_manual: d.ket,
+      hutang_awal: d.jumlah, sumber_dana: 'dana_lain', is_manual_debt: true, dari_upload: true, id_shift: null, riwayat_pelunasan: []
+    };
+    ids.push(tx.id); kirim[getStorePath('transactions/' + tx.id)] = JSON.parse(JSON.stringify(tx));
+    return tx;
+  });
+  transactions = [...masuk, ...transactions].map(t => [txTimeMs(t && t.waktu), t]).sort((a, b) => b[0] - a[0]).map(x => x[1]);
+  if (anggota.length) { saveCustomersLocally(); renderCustomersTable(); }
+  kirimTransaksiMassal(kirim);
+  try { localStorage.setItem(KUNCI_UPLOAD_HUTANG, JSON.stringify({ waktu: new Date().toISOString(), ids, anggota })); } catch (e) {}
+  segarkanSetelahHutang();
+}
+
+async function uploadHutangExcel(event) {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba muat ulang aplikasi.'); return; }
+  let rows, h;
+  try {
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+    rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames.find(x => /^hutang$/i.test(x)) || wb.SheetNames[0]], { header: 1, defval: '', raw: true, blankrows: true });
+    await ensureFullTxHistory(true); // perlu riwayat lengkap untuk mengenali hutang yang sudah ada
+    h = rencanaImporHutang(rows);
+  } catch (err) { alert('❌ File tidak bisa dibaca: ' + err.message); return; }
+  if (h.galat) { alert('⚠️ ' + h.galat); return; }
+  const ringkas = (a, m = 6) => a.slice(0, m).map(x => '• ' + x).join('\n') + (a.length > m ? `\n• ...dan ${a.length - m} lagi` : '');
+  const catatan = (h.sudahAda ? `\nSudah ada di aplikasi, tidak dimasukkan lagi: ${h.sudahAda}` : '') + (h.lunas ? `\nSudah lunas, tidak dimasukkan: ${h.lunas}` : '') + (h.lewat.length ? `\n\nDilewati ${h.lewat.length} baris:\n${ringkas(h.lewat)}` : '');
+  if (!h.baru.length) { alert('⚠️ Tidak ada hutang baru di file ini. Baris bertulisan "(contoh)" memang dilewati.' + catatan); return; }
+  const orang = new Set(h.baru.map(d => d.kunciNama)).size, total = h.baru.reduce((a, d) => a + d.sisa, 0), baruNama = [...h.anggotaBaru.values()].map(a => a.nama);
+  const isi = `${h.baru.length} hutang dari ${orang} pelanggan\nTotal sisa hutang: Rp ${formatRupiah(total)}` + (baruNama.length ? `\n\n${baruNama.length} nama belum terdaftar dan akan dibuat sebagai anggota baru. Periksa ejaannya:\n${ringkas(baruNama, 10)}` : '') + (catatan ? '\n' + catatan : '');
+  if (!(await showAppConfirm(`${isi}\n\nMasukkan sekarang?`, { title: 'Upload Hutang Pelanggan', confirmText: 'Ya, Masukkan', confirmClass: 'btn btn-primary', icon: '📒', isDanger: false }))) return;
+  h = rencanaImporHutang(rows); // hitung ulang: data bisa berubah dari komputer lain saat dialog terbuka
+  terapkanImporHutang(h);
+  tutupHutangExcel();
+  alert(`✅ Selesai. ${h.baru.length} hutang dimasukkan, total sisa Rp ${formatRupiah(h.baru.reduce((a, d) => a + d.sisa, 0))}.` + (h.anggotaBaru.size ? `\n${h.anggotaBaru.size} anggota baru dibuat.` : ''));
+}
+
+async function batalkanUploadHutang() {
+  if (!canPerformAction('deleteTx')) { alert('⛔ Akses Ditolak: Anda tidak memiliki izin untuk menghapus catatan hutang/transaksi!'); return; }
+  const t = safeJsonParse(KUNCI_UPLOAD_HUTANG, null);
+  if (!t || !t.waktu) return;
+  if (!(await showAppConfirm(`Batalkan upload ${formatDateTimeIndo(t.waktu)}?\n\n${t.ids.length} hutang dari upload itu dihapus. Hutang yang sudah dicicil, dilunasi, atau diedit tidak disentuh.`, { title: 'Batalkan Upload Hutang', confirmText: 'Ya, Batalkan' }))) return;
+  await ensureFullTxHistory(true);
+  const mau = new Set(t.ids), hapus = new Set(transactions.filter(x => x && mau.has(x.id) && x.dari_upload && Number(x.sisa_piutang) === Number(x.total) && !(x.riwayat_pelunasan || []).length).map(x => x.id)), kirim = {};
+  hapus.forEach(id => { recentlyDeletedTxIds.add(id); kirim[getStorePath('transactions/' + id)] = null; });
+  saveDeletedTxIdsLocally();
+  transactions = transactions.filter(x => !(x && hapus.has(x.id)));
+  kirimTransaksiMassal(kirim);
+  localStorage.removeItem(KUNCI_UPLOAD_HUTANG);
+  segarkanSetelahHutang();
+  tutupHutangExcel();
+  const sisa = t.ids.length - hapus.size;
+  alert(`✅ Upload dibatalkan. ${hapus.size} hutang dihapus.` + (sisa ? `\n${sisa} tidak dihapus karena sudah dibayar, diedit, atau sudah dihapus.` : '') + (t.anggota && t.anggota.length ? '\nAnggota baru yang ikut dibuat tetap ada.' : ''));
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -34040,7 +34238,7 @@ function renderStockOpnameHistoryTable() {
     return;
   }
 
-  tbody.innerHTML = data.slice(0, 50).map(o => {
+  tampilSebagian(tbody, data, o => {
     const diffColor = o.selisih > 0 ? '#16a34a' : (o.selisih < 0 ? '#dc2626' : '#64748b');
     return `
       <tr>
@@ -34053,7 +34251,7 @@ function renderStockOpnameHistoryTable() {
         <td style="font-size:0.82rem;">${escapeHtml(o.alasan || '-')}</td>
       </tr>
     `;
-  }).join('');
+  });
 }
 
 function printStockOpnameReport() {

@@ -1,6 +1,6 @@
 {
-  "version": "1.2.8",
-  "releaseName": "v1.2.8",
+  "version": "1.2.9",
+  "releaseName": "v1.2.9",
   "releasedAt": "2027-01-02",
-  "description": "Voucher anggota tidak lagi ikut terpakai di pembeli berikutnya. Penyimpanan data di komputer jauh lebih lega, jadi pembayaran tidak tertolak saat data sudah banyak. Halaman nota sales, buku hutang, kadaluarsa, biaya, dan lainnya terbuka jauh lebih cepat."
+  "description": "Semua anggota bisa dilihat di Daftar Anggota. Hutang pelanggan bisa dimasukkan massal dari Excel lewat Buku Hutang, lengkap dengan contoh file dan export. Upload terakhir bisa dibatalkan."
 }
