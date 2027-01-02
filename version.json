@@ -1,6 +1,6 @@
 {
-  "version": "1.2.6",
-  "releaseName": "v1.2.6",
-  "releasedAt": "2027-01-01",
-  "description": "Nominal kembalian tampil besar di atas dialog nota setelah pembayaran. Saat dialog pembayaran dibuka, kursor langsung ke uang diterima walau fitur pelanggan aktif. Kasir bisa diizinkan dibuka di beberapa tab."
+  "version": "1.2.7",
+  "releaseName": "v1.2.7",
+  "releasedAt": "2027-01-02",
+  "description": "Voucher anggota bisa diberikan massal lewat Excel: unduh format, upload, dan export. Upload terakhir bisa dibatalkan."
 }

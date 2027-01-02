@@ -499,8 +499,8 @@ function getCustomerCustomVouchers(customer) {
     v.allocations.forEach(alloc => {
       const aId = String(alloc.anggotaId || '');
       const aName = String(alloc.anggotaNama || '').toLowerCase().trim();
-      const milikOrangLain = aId && customers.some(c => c && c !== customer && (String(c.id) === aId || String(c.kode_anggota || '') === aId));
-      if (aId === custId || aId === custCode || (aName && aName === custName && !milikOrangLain)) {
+      // Pemeriksaan "milik orang lain" hanya saat namanya sama, supaya ribuan voucher tidak membuat halaman macet
+      if (aId === custId || aId === custCode || (aName && aName === custName && !(aId && customers.some(c => c && c !== customer && (String(c.id) === aId || String(c.kode_anggota || '') === aId))))) {
         results.push({
           voucherId: v.id,
           namaVoucher: v.namaVoucher,
@@ -23092,6 +23092,262 @@ function saveCustomVoucher(event) {
   closeCreateCustomVoucherModal();
 
   alert(`🎉 Sukses membuat Voucher "${namaVoucher}" untuk ${allocations.length} anggota!`);
+}
+
+// ─── VOUCHER ANGGOTA MASSAL LEWAT EXCEL ───
+const KOLOM_VOUCHER_EXCEL = ['ID Anggota', 'Nama Anggota', 'Instansi', 'Nama Voucher', 'Kategori', 'Nominal (Rp)', 'Berlaku Sampai', 'Status', 'Tanggal Dipakai', 'No Nota', 'Kode Voucher'];
+const KUNCI_UPLOAD_VOUCHER = 'kasir_upload_voucher_terakhir';
+
+function bukaVoucherExcel() {
+  const m = document.getElementById('voucher-excel-modal');
+  if (!m) return;
+  m.style.display = 'flex'; m.classList.add('active');
+  const t = safeJsonParse(KUNCI_UPLOAD_VOUCHER, null), el = document.getElementById('vx-batal');
+  el.style.display = t && t.waktu ? 'flex' : 'none';
+  if (t && t.waktu) document.getElementById('vx-batal-info').textContent = `Upload terakhir di komputer ini: ${formatDateTimeIndo(t.waktu)}, ${t.baru.length} voucher baru, ${t.ubah.length} diubah`;
+}
+function tutupVoucherExcel() {
+  const m = document.getElementById('voucher-excel-modal');
+  if (m) { m.style.display = 'none'; m.classList.remove('active'); }
+}
+
+const serialExcel = iso => { const [y, b, h] = String(iso).slice(0, 10).split('-').map(Number); return Math.round((Date.UTC(y, b - 1, h) - Date.UTC(1899, 11, 30)) / 86400000); };
+function lembarVoucher(baris) {
+  const ws = XLSX.utils.aoa_to_sheet([KOLOM_VOUCHER_EXCEL, ...baris]);
+  ws['!cols'] = [18, 28, 20, 26, 14, 14, 15, 16, 16, 20, 22].map(w => ({ wch: w }));
+  baris.forEach((b, i) => {
+    const n = ws['F' + (i + 2)]; if (n && n.t === 'n') n.z = '#,##0';
+    ['G', 'I'].forEach((k, x) => { const c = ws[k + (i + 2)], v = b[x ? 8 : 6]; if (c && /^\d{4}-\d{2}-\d{2}/.test(String(v))) { c.t = 'n'; c.v = serialExcel(v); c.z = 'dd/mm/yyyy'; delete c.w; } });
+  });
+  ws['!autofilter'] = { ref: `A1:K${baris.length + 1}` };
+  return ws;
+}
+function lembarPetunjukVoucher() {
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['CARA MENGISI VOUCHER'], [''],
+    ['1. Isi di lembar "Voucher". Satu baris = satu voucher untuk satu anggota. Jangan ubah judul kolom dan ID Anggota.'],
+    ['2. Wajib diisi: Nama Voucher dan Nominal. Anggota yang nominalnya kosong tidak diberi voucher, jadi barisnya tidak perlu dihapus.'],
+    ['3. Nominal: ketik angkanya saja, misalnya 10000 (sepuluh ribu). Nominal tiap anggota boleh berbeda.'],
+    ['4. Berlaku Sampai: tanggal/bulan/tahun, misalnya 31/03/2027. Kosongkan atau tulis Selamanya kalau tanpa batas waktu.'],
+    ['    Tanggal berlaku untuk satu nama voucher, jadi semua baris dengan nama voucher yang sama harus sama tanggalnya.'],
+    ['5. Kalau voucher dengan nama itu sudah dimiliki anggota dan belum dipakai, nominalnya diperbarui, tidak jadi dobel.'],
+    ['6. Voucher yang sudah dipakai tidak berubah. Untuk memberi lagi, pakai nama baru, misalnya "Voucher Februari".'],
+    ['7. Kolom Status, Tanggal Dipakai, No Nota, dan Kode Voucher diisi aplikasi. Biarkan apa adanya.'],
+    ['8. Menghapus baris di Excel tidak menghapus voucher di aplikasi.'], [''],
+    ['CONTOH'], ['ID Anggota', 'Nama Anggota', 'Nama Voucher', 'Kategori', 'Nominal (Rp)', 'Berlaku Sampai'],
+    ['AGT-001', 'Budi', 'Voucher Ramadhan', 'Sembako', 50000, '31/03/2027'], ['AGT-002', 'Siti', 'Voucher Ramadhan', 'Sembako', 75000, '31/03/2027']
+  ]);
+  ws['!cols'] = [18, 20, 24, 14, 14, 16].map(w => ({ wch: w }));
+  return ws;
+}
+function simpanExcelVoucher(baris, nama) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, lembarVoucher(baris), 'Voucher');
+  XLSX.utils.book_append_sheet(wb, lembarPetunjukVoucher(), 'Petunjuk');
+  XLSX.writeFile(wb, nama);
+}
+const kodeAnggota = c => String(c.kode_anggota || c.id || '');
+const urutAnggota = () => customers.filter(c => c && c.nama).sort((a, b) => String(a.nama).localeCompare(String(b.nama), 'id'));
+
+function unduhFormatVoucher() {
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba muat ulang aplikasi.'); return; }
+  const daftar = urutAnggota();
+  if (!daftar.length) { alert('Belum ada anggota. Tambahkan anggota dulu, lalu unduh formatnya.'); return; }
+  simpanExcelVoucher(daftar.map(c => [kodeAnggota(c), c.nama, c.instansi || '', '', '', '', '', '', '', '', '']), 'Format_Voucher_Anggota.xlsx');
+}
+
+// Daftar voucher per anggota dalam satu program: nomor anggota lebih dulu, nama hanya untuk catatan lama
+function petaVoucherProgram(v, idAnggota) {
+  const peta = new Map();
+  (Array.isArray(v.allocations) ? v.allocations : []).forEach(a => {
+    if (!a) return;
+    const c = idAnggota.get(String(a.anggotaId || '').toLowerCase()) || anggotaSenama(a.anggotaNama)[0];
+    if (!c) return;
+    if (!peta.has(c)) peta.set(c, []);
+    peta.get(c).push(a);
+  });
+  return peta;
+}
+function petaIdAnggota() {
+  const m = new Map();
+  customers.forEach(c => { if (c && c.id) m.set(String(c.id).toLowerCase(), c); });
+  customers.forEach(c => { if (c && c.kode_anggota) m.set(String(c.kode_anggota).toLowerCase(), c); });
+  return m;
+}
+
+function exportVoucherExcel() {
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba muat ulang aplikasi.'); return; }
+  const ids = petaIdAnggota(), baris = [];
+  customVouchers.forEach(v => (Array.isArray(v && v.allocations) ? v.allocations : []).forEach(a => {
+    if (!a) return;
+    const c = ids.get(String(a.anggotaId || '').toLowerCase()) || anggotaSenama(a.anggotaNama)[0];
+    const sudah = a.status === 'sudah_diambil';
+    baris.push([c ? kodeAnggota(c) : String(a.anggotaId || ''), c ? c.nama : (a.anggotaNama || ''), c ? (c.instansi || '') : '', v.namaVoucher || '', v.kategori || 'Umum', Number(a.nominal) || 0,
+      v.tipeKadaluarsa === 'tanpa_kadaluarsa' || !v.tanggalKadaluarsa ? 'Selamanya' : String(v.tanggalKadaluarsa).slice(0, 10),
+      sudah ? 'Sudah dipakai' : isCustomVoucherActive(v) ? 'Belum dipakai' : 'Kadaluarsa', sudah && a.tanggalAmbil ? getLocalISODate(new Date(a.tanggalAmbil)).slice(0, 10) : '', a.txId ? String(a.txId) : '', String(v.id || '')]);
+  }));
+  if (!baris.length) { alert('Belum ada voucher anggota untuk diekspor.'); return; }
+  simpanExcelVoucher(baris, `Voucher_Anggota_${getLocalISODate().slice(0, 10)}.xlsx`);
+}
+
+// Angka rupiah dari sel Excel. Hasil null = tidak bisa dibaca
+function bacaNominalExcel(x) {
+  if (typeof x === 'number') return Number.isFinite(x) ? Math.round(x) : null;
+  const t = String(x).trim().replace(/^rp\.?\s*/i, '').replace(/[.,]00?$/, '').replace(/,-$/, '').replace(/\s/g, '');
+  return /^\d+$/.test(t) || /^\d{1,3}([.,]\d{3})+$/.test(t) ? Number(t.replace(/\D/g, '')) : null;
+}
+// '' = kosong, 'selamanya', 'YYYY-MM-DD', atau null kalau tidak terbaca
+function bacaTanggalExcel(x) {
+  if (x === '' || x === null || x === undefined) return '';
+  let y, b, h;
+  if (typeof x === 'number') { const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(x) * 86400000); [y, b, h] = [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()]; }
+  else {
+    const t = String(x).trim().toLowerCase();
+    if (!t || t === '-') return '';
+    if (/selamanya|tanpa/.test(t)) return 'selamanya';
+    let m;
+    if ((m = t.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/))) [y, b, h] = [+m[1], +m[2], +m[3]];
+    else if ((m = t.match(/^(\d{1,2})[-/.\s](\d{1,2})[-/.\s](\d{2}|\d{4})$/))) [h, b, y] = [+m[1], +m[2], +m[3]];
+    else if ((m = t.match(/^(\d{1,2})[-\s]([a-z]{3,})\.?[-\s](\d{2}|\d{4})$/))) { h = +m[1]; y = +m[3]; b = ['jan', 'feb', 'mar', 'apr', 'mei', 'jun', 'jul', 'agu', 'sep', 'okt', 'nov', 'des'].indexOf(m[2].slice(0, 3).replace('may', 'mei').replace(/aug|ags/, 'agu').replace('oct', 'okt').replace('dec', 'des')) + 1; }
+    else return null;
+    if (y < 100) y += 2000;
+  }
+  const d = new Date(Date.UTC(y, b - 1, h));
+  if (!(y >= 2000 && y < 2200) || d.getUTCMonth() !== b - 1 || d.getUTCDate() !== h) return null;
+  return `${y}-${String(b).padStart(2, '0')}-${String(h).padStart(2, '0')}`;
+}
+const tglVoucher = t => t ? new Date(t + 'T12:00:00').toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }) : 'selamanya';
+
+// Baca baris Excel menjadi rencana, belum mengubah data apa pun
+function rencanaImporVoucher(rows) {
+  const kunci = s => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+  const kepala = rows.findIndex(r => Array.isArray(r) && r.some(x => /^namavoucher$/.test(kunci(x))) && r.some(x => /^nominal/.test(kunci(x))));
+  if (kepala < 0) return { galat: 'Kolom "Nama Voucher" dan "Nominal" tidak ditemukan. Pakai file dari tombol "Unduh Format" atau "Export Voucher".' };
+  const cari = p => rows[kepala].findIndex(x => p.test(kunci(x)));
+  const k = { id: cari(/^(id|kode)(anggota|member|pelanggan)$/), nama: cari(/^nama(anggota|member|pelanggan)$/), voucher: cari(/^namavoucher$/), kat: cari(/^kategori/), nominal: cari(/^nominal/), sampai: cari(/^(berlakusampai|kadaluarsa|kedaluwarsa|expired|tanggalkadaluarsa)/), status: cari(/^status/), kode: cari(/^kodevoucher$/) };
+  if (k.id < 0 && k.nama < 0) return { galat: 'Kolom "ID Anggota" atau "Nama Anggota" tidak ditemukan.' };
+  const ids = petaIdAnggota(), rapi = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase(), hariIni = getLocalISODate().slice(0, 10);
+  const h = { program: new Map(), tetap: 0, dipakai: 0, kosong: 0, lewat: [] };
+  rows.slice(kepala + 1).forEach((r, i) => {
+    const mentah = n => (n >= 0 && r[n] !== undefined && r[n] !== null ? r[n] : ''), ambil = n => String(mentah(n)).trim();
+    const no = kepala + i + 2, idT = ambil(k.id), namaT = ambil(k.nama), lewat = x => h.lewat.push(`Baris ${no}${namaT || idT ? ` (${namaT || idT})` : ''}: ${x}`);
+    const namaV = ambil(k.voucher).replace(/[<>"`]/g, '').replace(/\s+/g, ' ').trim();
+    if (!idT && !namaT && !namaV) return;
+    if (ambil(k.nominal) === '') { h.kosong++; return; }
+    if (/^sudah/i.test(ambil(k.status))) { h.dipakai++; return; }
+    if (!namaV) return lewat('nama voucher kosong');
+    const nominal = bacaNominalExcel(mentah(k.nominal));
+    if (nominal === null) return lewat(`nominal "${ambil(k.nominal)}" tidak terbaca`);
+    if (nominal === 0) { h.kosong++; return; }
+    if (nominal < 100) return lewat(`nominal Rp ${nominal} terlalu kecil. Tulis 10000, bukan 10.000`);
+    const sampai = bacaTanggalExcel(mentah(k.sampai));
+    if (sampai === null) return lewat(`tanggal "${ambil(k.sampai)}" tidak terbaca, tulis seperti 31/03/2027`);
+    // Anggota
+    let c;
+    if (idT) {
+      c = ids.get(idT.toLowerCase());
+      if (!c && /^\d+$/.test(idT)) { const t = customers.filter(x => x && /^\d+$/.test(kodeAnggota(x)) && Number(kodeAnggota(x)) === Number(idT)); if (t.length === 1) c = t[0]; } // Excel membuang angka 0 di depan
+      if (!c) return lewat(`ID ${idT} tidak terdaftar`);
+      if (namaT && rapi(namaT) !== rapi(c.nama)) return lewat(`ID ${idT} milik ${c.nama}, bukan ${namaT}`);
+    } else {
+      const s = customers.filter(x => x && rapi(x.nama) === rapi(namaT));
+      if (!s.length) return lewat('anggota tidak terdaftar');
+      if (s.length > 1) return lewat(`ada ${s.length} anggota bernama sama, isi ID Anggota`);
+      c = s[0];
+    }
+    // Program voucher
+    const kode = ambil(k.kode), senama = customVouchers.filter(v => v && rapi(v.namaVoucher) === rapi(namaV));
+    let lama = kode ? senama.find(v => String(v.id) === kode) : null;
+    if (!lama) { const cocok = senama.filter(v => (v.tanggalKadaluarsa ? String(v.tanggalKadaluarsa).slice(0, 10) : 'selamanya') === (sampai || 'selamanya')); lama = senama.length === 1 ? senama[0] : cocok.length === 1 ? cocok[0] : null; }
+    if (!lama && senama.length > 1) return lewat(`ada ${senama.length} voucher bernama "${namaV}", isi Kode Voucher dari file export`);
+    const kp = lama ? String(lama.id) : 'baru:' + rapi(namaV);
+    let p = h.program.get(kp);
+    if (!p) h.program.set(kp, p = { lama, nama: lama ? lama.namaVoucher : namaV, kategori: '', sampai: '', punya: lama ? petaVoucherProgram(lama, ids) : new Map(), urut: new Map(), baru: [], ubah: [] });
+    if (sampai) {
+      const kini = lama ? (lama.tanggalKadaluarsa && lama.tipeKadaluarsa !== 'tanpa_kadaluarsa' ? String(lama.tanggalKadaluarsa).slice(0, 10) : 'selamanya') : '';
+      if (sampai !== kini && sampai !== 'selamanya' && sampai < hariIni) return lewat(`tanggal ${tglVoucher(sampai)} sudah lewat`);
+      if (p.sampai && p.sampai !== sampai) return lewat(`tanggalnya beda dengan baris lain untuk "${p.nama}"`);
+      p.sampai = sampai;
+    }
+    if (!p.kategori) p.kategori = ambil(k.kat).replace(/[<>"`]/g, '');
+    const semua = p.punya.get(c) || [], sisa = semua.filter(a => a.status !== 'sudah_diambil'), ke = p.urut.get(c) || 0;
+    p.urut.set(c, ke + 1);
+    if (ke < sisa.length) { if (Number(sisa[ke].nominal) === nominal) h.tetap++; else p.ubah.push([sisa[ke], nominal]); return; }
+    if (ke > 0) return lewat(`"${p.nama}" ditulis dua kali untuk anggota ini`);
+    if (semua.length) { h.dipakai++; return; }
+    p.baru.push([c, nominal]);
+  });
+  h.program = [...h.program.values()].map(p => {
+    const v = p.lama, kini = v ? (v.tanggalKadaluarsa && v.tipeKadaluarsa !== 'tanpa_kadaluarsa' ? String(v.tanggalKadaluarsa).slice(0, 10) : 'selamanya') : null;
+    return { ...p, kini, gantiTanggal: !!v && !!p.sampai && p.sampai !== kini };
+  }).filter(p => p.baru.length || p.ubah.length || p.gantiTanggal);
+  h.nBaru = h.program.reduce((a, p) => a + p.baru.length, 0);
+  h.nUbah = h.program.reduce((a, p) => a + p.ubah.length, 0);
+  return h;
+}
+
+// Terapkan rencana dan catat supaya upload terakhir bisa dibatalkan
+function terapkanImporVoucher(h) {
+  const cat = { waktu: new Date().toISOString(), baru: [], ubah: [], tanggal: [], program: [] };
+  h.program.forEach((p, i) => {
+    let v = p.lama;
+    if (!v) {
+      v = { id: `VCH-${Date.now()}-${i + 1}`, namaVoucher: p.nama, kategori: p.kategori || 'Umum', tanggalMulai: getLocalISODate().slice(0, 10), tipeKadaluarsa: 'tanpa_kadaluarsa', tanggalKadaluarsa: null, allocations: [] };
+      customVouchers.push(v); cat.program.push(v.id);
+    } else if (p.gantiTanggal) cat.tanggal.push([v.id, v.tipeKadaluarsa || 'tanpa_kadaluarsa', v.tanggalKadaluarsa || null]);
+    if (p.sampai) { const s = p.sampai === 'selamanya'; v.tipeKadaluarsa = s ? 'tanpa_kadaluarsa' : 'tanggal'; v.tanggalKadaluarsa = s ? null : p.sampai; }
+    if (!Array.isArray(v.allocations)) v.allocations = [];
+    p.ubah.forEach(([a, n]) => { cat.ubah.push([v.id, a.anggotaId, Number(a.nominal) || 0, n]); a.nominal = n; });
+    p.baru.forEach(([c, n]) => { v.allocations.push({ anggotaId: c.id, anggotaNama: c.nama, nominal: n, status: 'belum_diambil', tanggalAmbil: null, txId: null }); cat.baru.push([v.id, c.id, n]); });
+  });
+  saveCustomVouchersLocally();
+  try { localStorage.setItem(KUNCI_UPLOAD_VOUCHER, JSON.stringify(cat)); } catch (e) {}
+  renderCustomersTable();
+}
+
+async function uploadVoucherExcel(event) {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  if (typeof XLSX === 'undefined') { alert('Library Excel belum termuat. Coba muat ulang aplikasi.'); return; }
+  let rows, h;
+  try {
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' });
+    rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames.find(n => /^voucher$/i.test(n)) || wb.SheetNames[0]], { header: 1, defval: '', raw: true, blankrows: true });
+    h = rencanaImporVoucher(rows);
+  } catch (err) { alert('❌ File tidak bisa dibaca: ' + err.message); return; }
+  if (h.galat) { alert('⚠️ ' + h.galat); return; }
+  const ringkas = (a, n = 6) => a.slice(0, n).map(x => '• ' + x).join('\n') + (a.length > n ? `\n• ...dan ${a.length - n} lagi` : '');
+  const catatan = (h.tetap ? `\nSudah sama, tidak berubah: ${h.tetap}` : '') + (h.dipakai ? `\nSudah dipakai, tidak diubah: ${h.dipakai}` : '') + (h.kosong ? `\nNominal kosong, tidak diberi: ${h.kosong}` : '') + (h.lewat.length ? `\n\nDilewati ${h.lewat.length} baris:\n${ringkas(h.lewat)}` : '');
+  if (!h.program.length) { alert('⚠️ Tidak ada voucher baru atau perubahan di file ini.' + catatan); return; }
+  const rinci = h.program.map(p => {
+    const b = p.baru.reduce((a, x) => a + x[1], 0);
+    return `${p.nama}${p.lama ? '' : ' (voucher baru)'}: ` + [p.baru.length && `${p.baru.length} anggota, total Rp ${formatRupiah(b)}`, p.ubah.length && `${p.ubah.length} nominal diubah`].filter(Boolean).join(', ')
+      + (p.gantiTanggal ? `${p.baru.length || p.ubah.length ? '. ' : ''}Batas diganti menjadi ${tglVoucher(p.sampai === 'selamanya' ? '' : p.sampai)} untuk semua penerimanya` : `. Berlaku ${(t => t === 'selamanya' ? t : 'sampai ' + tglVoucher(t))(p.kini || p.sampai || 'selamanya')}`);
+  });
+  if (!(await showAppConfirm(`${ringkas(rinci, 8)}\n${catatan}\n\nMasukkan sekarang?`, { title: 'Upload Voucher Anggota', confirmText: 'Ya, Masukkan', confirmClass: 'btn btn-primary', icon: '🎟️', isDanger: false }))) return;
+  h = rencanaImporVoucher(rows); // hitung ulang: voucher bisa saja baru dipakai di komputer lain saat dialog terbuka
+  terapkanImporVoucher(h);
+  tutupVoucherExcel();
+  alert(`✅ Selesai. ${h.nBaru} voucher diberikan, ${h.nUbah} nominal diperbarui.` + (loyaltySettings.rewardMode === 'voucher' ? '' : '\n\nProgram anggota sekarang memakai Poin. Voucher baru bisa dipakai di kasir setelah programnya diganti ke Voucher.'));
+}
+
+async function batalkanUploadVoucher() {
+  const t = safeJsonParse(KUNCI_UPLOAD_VOUCHER, null);
+  if (!t || !t.waktu) return;
+  if (!(await showAppConfirm(`Batalkan upload ${formatDateTimeIndo(t.waktu)}?\n\n${t.baru.length} voucher yang diberikan ditarik lagi dan ${t.ubah.length} nominal dikembalikan. Voucher yang sudah dipakai tidak disentuh.`, { title: 'Batalkan Upload Voucher', confirmText: 'Ya, Batalkan' }))) return;
+  const prog = id => customVouchers.find(v => v && v.id === id), cari = (v, id, n) => (v && Array.isArray(v.allocations) ? v.allocations : []).findIndex(a => a && String(a.anggotaId) === String(id) && a.status !== 'sudah_diambil' && Number(a.nominal) === Number(n));
+  let tarik = 0, balik = 0;
+  t.baru.forEach(([vid, id, n]) => { const v = prog(vid), i = cari(v, id, n); if (i >= 0) { v.allocations.splice(i, 1); tarik++; } });
+  t.ubah.forEach(([vid, id, lama, baru]) => { const v = prog(vid), i = cari(v, id, baru); if (i >= 0) { v.allocations[i].nominal = lama; balik++; } });
+  t.tanggal.forEach(([vid, tipe, tgl]) => { const v = prog(vid); if (v) { v.tipeKadaluarsa = tipe; v.tanggalKadaluarsa = tgl; } });
+  customVouchers = customVouchers.filter(v => !(v && t.program.includes(v.id) && !(v.allocations || []).length));
+  saveCustomVouchersLocally();
+  localStorage.removeItem(KUNCI_UPLOAD_VOUCHER);
+  renderCustomersTable();
+  tutupVoucherExcel();
+  const sisa = t.baru.length + t.ubah.length - tarik - balik;
+  alert(`✅ Upload dibatalkan. ${tarik} voucher ditarik, ${balik} nominal dikembalikan.` + (sisa ? `\n${sisa} tidak diubah karena sudah dipakai atau sudah diedit.` : ''));
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

@@ -1704,6 +1704,11 @@
               <i data-lucide="ticket" style="width: 15px; height: 15px;"></i>
               Buat Voucher Custom
             </button>
+            <!-- Tombol Voucher Excel -->
+            <button type="button" id="btn-voucher-excel" onclick="bukaVoucherExcel()" title="Beri voucher ke banyak anggota sekaligus lewat Excel" style="background: rgba(255,255,255,0.22); color: #fff; border: 1.5px solid rgba(255,255,255,0.45); padding: 0.55rem 0.95rem; border-radius: 11px; font-weight: 800; font-size: 0.84rem; cursor: pointer; display: inline-flex; align-items: center; gap: 0.4rem; backdrop-filter: blur(10px); transition: all 0.2s ease; box-shadow: 0 2px 6px rgba(0,0,0,0.06);" onmouseover="this.style.background='rgba(255,255,255,0.32)';this.style.transform='translateY(-1px)';" onmouseout="this.style.background='rgba(255,255,255,0.22)';this.style.transform='';">
+              <i data-lucide="file-spreadsheet" style="width: 15px; height: 15px;"></i>
+              Voucher Excel
+            </button>
             <!-- Tombol Buka Portal Anggota (Link Sendiri) -->
             <a href="portal.html" target="_blank" title="Buka Portal Mandiri Anggota di tab baru / link terpisah" style="background: rgba(255,255,255,0.22); color: #fff; border: 1.5px solid rgba(255,255,255,0.45); padding: 0.55rem 0.95rem; border-radius: 11px; font-weight: 800; font-size: 0.84rem; cursor: pointer; display: inline-flex; align-items: center; gap: 0.4rem; backdrop-filter: blur(10px); text-decoration: none; transition: all 0.2s ease; box-shadow: 0 2px 6px rgba(0,0,0,0.06);" onmouseover="this.style.background='rgba(255,255,255,0.32)';this.style.transform='translateY(-1px)';" onmouseout="this.style.background='rgba(255,255,255,0.22)';this.style.transform='';">
               <i data-lucide="external-link" style="width: 15px; height: 15px;"></i>
@@ -7075,6 +7080,39 @@
         <!-- ═══════════════════════════════════════════════════════════
              MODAL: BUAT VOUCHER CUSTOM
         ═══════════════════════════════════════════════════════════ -->
+        <div id="voucher-excel-modal" class="modal-overlay" style="display: none; z-index: 2950;" onclick="if (event.target === this) tutupVoucherExcel()">
+          <div class="modal-card" style="max-width: 600px; width: 95vw; max-height: 92vh; overflow-y: auto; padding: 1.25rem 1.5rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <h3 style="margin: 0; font-size: 1.15rem; font-weight: 800; color: var(--text-main);">Voucher Anggota lewat Excel</h3>
+              <button type="button" class="close-modal-btn" onclick="tutupVoucherExcel()" title="Tutup" style="font-size: 1.5rem;">&times;</button>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap; padding: 0.9rem 0; border-bottom: 1px solid var(--border-color);">
+              <div style="flex: 1 1 260px;">
+                <div style="font-weight: 800; color: var(--text-main);">1. Unduh format</div>
+                <div style="font-size: 0.84rem; color: var(--text-muted); margin-top: 2px;">Daftar semua anggota sudah terisi. Tinggal isi nama voucher, nominal, dan batas berlakunya.</div>
+              </div>
+              <button type="button" class="btn btn-secondary" onclick="unduhFormatVoucher()" style="min-width: 150px; justify-content: center; font-weight: 700;">Unduh Format</button>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap; padding: 0.9rem 0; border-bottom: 1px solid var(--border-color);">
+              <div style="flex: 1 1 260px;">
+                <div style="font-weight: 800; color: var(--text-main);">2. Upload voucher</div>
+                <div style="font-size: 0.84rem; color: var(--text-muted); margin-top: 2px;">Isinya ditampilkan dulu sebelum dimasukkan. Anggota yang nominalnya kosong tidak diberi voucher.</div>
+              </div>
+              <label class="btn btn-primary" style="min-width: 150px; justify-content: center; font-weight: 700; margin: 0; cursor: pointer;">Upload Excel<input type="file" id="voucher-excel-input" accept=".xlsx,.xls,.csv" style="display: none;" onchange="uploadVoucherExcel(event)"></label>
+            </div>
+            <div style="display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap; padding: 0.9rem 0; border-bottom: 1px solid var(--border-color);">
+              <div style="flex: 1 1 260px;">
+                <div style="font-weight: 800; color: var(--text-main);">Export voucher</div>
+                <div style="font-size: 0.84rem; color: var(--text-muted); margin-top: 2px;">Semua voucher beserta statusnya. File ini juga bisa diubah nominal atau tanggalnya, lalu di-upload lagi.</div>
+              </div>
+              <button type="button" class="btn btn-secondary" onclick="exportVoucherExcel()" style="min-width: 150px; justify-content: center; font-weight: 700;">Export Voucher</button>
+            </div>
+            <div id="vx-batal" style="display: none; align-items: center; gap: 0.9rem; flex-wrap: wrap; padding-top: 0.9rem;">
+              <div id="vx-batal-info" style="flex: 1 1 260px; font-size: 0.84rem; color: var(--text-muted);"></div>
+              <button type="button" class="btn btn-secondary" onclick="batalkanUploadVoucher()" style="min-width: 150px; justify-content: center; font-weight: 700; color: #b91c1c;">Batalkan Upload</button>
+            </div>
+          </div>
+        </div>
         <div id="create-custom-voucher-modal" class="modal-overlay" style="display: none; z-index: 2950;">
           <div class="modal-card" style="max-width: 680px; width: 95vw; max-height: 92vh; border-radius: 20px; overflow: hidden; padding: 0; display: flex; flex-direction: column;">
             <div style="background: linear-gradient(135deg, #c2410c 0%, #ea580c 50%, #f97316 100%); padding: 1.25rem 1.5rem; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
