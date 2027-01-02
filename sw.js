@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kasirkilat-cache-v61';
+const CACHE_NAME = 'kasirkilat-cache-v65';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

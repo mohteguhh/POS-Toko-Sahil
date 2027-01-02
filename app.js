@@ -546,6 +546,12 @@ function getCustomerCustomVouchers(customer) {
   return results;
 }
 
+// Aturannya sama dengan daftar di atas: voucher lama yang hanya mencatat nama tetap dikenali pemiliknya
+function voucherMilik(alloc, c) {
+  const id = String(alloc.anggotaId || ''), nama = String(alloc.anggotaNama || '').toLowerCase().trim();
+  return id === String(c.id || '') || id === String(c.kode_anggota || c.id || '') || (!!nama && nama === String(c.nama || '').toLowerCase().trim() && !(id && customers.some(x => x && x !== c && (String(x.id) === id || String(x.kode_anggota || '') === id))));
+}
+
 // Cek apakah alokasi voucher lolos filter periode yang dipilih user pada tab Anggota
 function isCustomVoucherAllocationInFilter(allocItem) {
   // Filter Spesifik Nama Voucher (e.g. "Voucher Ramadhan")
@@ -3181,7 +3187,7 @@ function setupDatabaseListeners() {
     const data = await isiDaftarCloud('customVouchers', snapshot.val(), customVouchers);
     if (data) {
       customVouchers = data;
-      if (voucherSedangDiedit === null && dialogTampil('kelola-voucher-modal')) gambarKelolaVoucher();
+      if (dialogTampil('kelola-voucher-modal')) gambarKelolaVoucher();
       localStorage.setItem('kasir_custom_vouchers', JSON.stringify(customVouchers));
       if (typeof renderCustomersTable === 'function') renderCustomersTable();
       if (typeof renderEditMemberVouchersList === 'function') renderEditMemberVouchersList();
@@ -7176,7 +7182,8 @@ function getCurrentCashierAvailableCash() {
         }
       } else if (tx.metode_pembayaran === 'Tunai' || tx.diganti_cash === true) {
         const cashRec = (Number(tx.bayar) || 0) - (Number(tx.kembalian) || 0);
-        cashIn += Math.max(0, cashRec > 0 ? cashRec : (Number(tx.total) || 0));
+        if (Number(tx.diskon_voucher) > 0) cashIn += kasTunaiTransaksi(tx);
+        else cashIn += Math.max(0, cashRec > 0 ? cashRec : (Number(tx.total) || 0));
       }
     }
     // 2. Pelunasan hutang pelanggan hari ini (tunai/laci)
@@ -7351,7 +7358,8 @@ function updateAnalytics() {
     
     // Kurangi laba bersih dengan diskon transaksi
     const txDiscount = Math.max(0, txSubtotal - tx.total);
-    const txNetProfit = txNetProfitBeforeDiscount - txDiscount;
+    const potongVoucher = voucherDipotong(tx), nilaiTx = (Number(tx.total) || 0) - potongVoucher;
+    const txNetProfit = txNetProfitBeforeDiscount - txDiscount - potongVoucher;
     netProfit += txNetProfit;
     grossHpp += txBuyTotal;
     
@@ -7370,15 +7378,16 @@ function updateAnalytics() {
       //    uang dari tabungan dimasukkan ke laci toko sehingga menambah Cash Revenue.
       //    Jika TIDAK dicentang, tidak menambah kas laci tunai toko.
       if (tx.diganti_cash === true) {
-        revenue += tx.total;
+        revenue += nilaiTx;
       } else {
+        revenue += voucherFisik(tx);
         nonDrawerProfit += txNetProfit;
       }
       methodsBreakdown['Tabungan'] = (methodsBreakdown['Tabungan'] || 0) + tx.total;
     } else if (!isNonCash || tx.diganti_cash === true) {
       // 3. Tunai atau Non-Tunai yang diganti uang cash fisik ke laci
-      revenue += tx.total;
-      methodsBreakdown[metode] = (methodsBreakdown[metode] || 0) + tx.total;
+      revenue += nilaiTx;
+      methodsBreakdown[metode] = (methodsBreakdown[metode] || 0) + nilaiTx;
     } else {
       // 4. Non-Tunai biasa (QRIS/Transfer/Debit) yang TIDAK diganti kas:
       // Uang masuk ke rekening bank/e-wallet, BUKAN ke laci fisik kasir (TIDAK menambah Cash Revenue laci).
@@ -7477,55 +7486,7 @@ function updateAnalytics() {
   }
 
   // Render Widget & Data Pemakaian Voucher Hari Ini / Periode Terpilih
-  const voucherBadgeEl = document.getElementById('analytics-voucher-count-badge');
-  const vouchersListEl = document.getElementById('analytics-vouchers-list');
-  const voucherTxs = todayTxs.filter(tx => (tx.voucher_ditukar && Number(tx.voucher_ditukar) > 0) || (tx.diskon_voucher && Number(tx.diskon_voucher) > 0));
-  const totalVouchersUsed = voucherTxs.reduce((sum, tx) => sum + (Number(tx.voucher_ditukar) || 1), 0);
-
-  if (voucherBadgeEl) {
-    voucherBadgeEl.textContent = `${totalVouchersUsed} Voucher`;
-  }
-
-  if (vouchersListEl) {
-    vouchersListEl.innerHTML = '';
-    if (voucherTxs.length === 0) {
-      vouchersListEl.innerHTML = '<div style="text-align: center; color: var(--text-muted); font-size: 0.82rem; padding: 1rem;">Belum ada voucher yang ditukarkan pada periode ini.</div>';
-    } else {
-      voucherTxs.forEach(tx => {
-        const custName = tx.nama_pelanggan || 'Pelanggan Umum';
-        const vCount = Number(tx.voucher_ditukar) || 1;
-        const rawDisc = Number(tx.diskon_voucher) || 0;
-        const excess = Number(tx.kelebihan_voucher_tunai) || 0;
-        const effectiveDisc = Math.max(0, rawDisc - excess);
-        const itemNames = Array.isArray(tx.items) ? tx.items.slice(0, 2).map(it => it.nama).join(', ') : '-';
-        const moreItems = Array.isArray(tx.items) && tx.items.length > 2 ? ` +${tx.items.length - 2} lainnya` : '';
-        const txTime = tx.waktu ? new Date(tx.waktu).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '';
-        const excessBadge = excess > 0 ? `<br><small style="color: #b45309; font-size: 0.68rem;">(Kembali Rp ${formatRupiah(excess)})</small>` : '';
-
-        const div = document.createElement('div');
-        div.className = 'widget-item';
-        div.style.padding = '0.6rem 0.75rem';
-        div.style.cursor = 'pointer';
-        div.onclick = () => openVoucherAnalyticsModal();
-        div.innerHTML = `
-          <div class="widget-item-left" style="gap: 0.6rem;">
-            <div class="widget-icon-box" style="background: rgba(217, 119, 6, 0.12); color: #d97706;">
-              <svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></svg>
-            </div>
-            <div>
-              <div style="font-weight: 700; font-size: 0.88rem; color: var(--text-main);">${escapeHtml(custName)} <span style="font-size:0.75rem; color:var(--text-muted); font-weight:normal;">(${txTime})</span></div>
-              <div style="font-size: 0.75rem; color: var(--text-muted); max-width: 170px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">🛒 ${itemNames}${moreItems}</div>
-            </div>
-          </div>
-          <div style="text-align: right;">
-            <div style="font-weight: 800; font-size: 0.9rem; color: #d97706;">🎟️ ${vCount} Vch</div>
-            <div style="font-size: 0.72rem; color: #059669; font-weight: 600;">-Rp ${formatRupiah(effectiveDisc)}${excessBadge}</div>
-          </div>
-        `;
-        vouchersListEl.appendChild(div);
-      });
-    }
-  }
+  gambarKotakVoucher(todayTxs);
   
   // Hitung Penerimaan Pembayaran Hutang pada periode ini
   let totalDebtRepaid = 0;
@@ -8557,29 +8518,73 @@ function quickCorrectStock(productId, prefix = 'correct-qty-') {
 }
 
 // --- MODAL DETAIL PEMAKAIAN VOUCHER (ANALISIS) ---
+// ─── LAPORAN VOUCHER DIKLAIM (HALAMAN ANALISIS) ───
+const adaVoucherTx = tx => !!tx && (Number(tx.voucher_ditukar) > 0 || Number(tx.diskon_voucher) > 0);
+const saringLaporanVoucher = { voucher: '', cari: '' };
+
+function periodeAnalisisTeks() {
+  const isi = id => document.getElementById(id)?.value || '', jenis = isi('analytics-filter-type') || 'hari', hariIni = getLocalISODate(new Date()).slice(0, 10);
+  if (jenis === 'hari') { const d = isi('analytics-filter-date') || hariIni; return d === hariIni ? `Hari ini, ${tglVoucher(d)}` : tglVoucher(d); }
+  if (jenis === 'rentang') { const s = isi('analytics-filter-start-date'), e = isi('analytics-filter-end-date'); return `${s ? tglVoucher(s) : 'Awal'} sampai ${e ? tglVoucher(e) : 'sekarang'}`; }
+  if (jenis === 'bulan') return new Date((isi('analytics-filter-month') || hariIni.slice(0, 7)) + '-01T12:00:00').toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+  if (jenis === 'tahun') return 'Tahun ' + (isi('analytics-filter-year') || hariIni.slice(0, 4));
+  return 'Semua waktu';
+}
+
+// Satu baris per nota. Nama voucher dibaca dari catatan voucher, karena transaksi lama hanya menyimpan jumlahnya
+function dataLaporanVoucher(daftarTx) {
+  const pakai = new Map(), program = new Map();
+  customVouchers.forEach(v => {
+    if (!v) return;
+    program.set(String(v.id), v);
+    (v.allocations || []).forEach(a => { if (sudahDipakai(a) && a.txId) { const k = String(a.txId); if (!pakai.has(k)) pakai.set(k, []); pakai.get(k).push({ nama: v.namaVoucher || 'Voucher', nominal: Number(a.nominal) || 0 }); } });
+  });
+  return daftarTx.filter(adaVoucherTx).map(tx => {
+    const nilai = Number(tx.diskon_voucher) || 0, belanja = Number(tx.total) || 0, jumlah = Number(tx.voucher_ditukar) || 1;
+    let isi = pakai.get(String(tx.id));
+    if (!isi && Array.isArray(tx.voucher_rincian) && tx.voucher_rincian.length) isi = tx.voucher_rincian.map(x => ({ nama: program.get(String(x.id))?.namaVoucher || 'Voucher', nominal: Number(x.nominal) || 0 }));
+    if (!isi) isi = [{ nama: 'Voucher', nominal: nilai, lembar: jumlah }];
+    return { tx, nama: tx.nama_pelanggan || 'Pelanggan Umum', isi, jumlah, nilai, belanja, kembali: Number(tx.kelebihan_voucher_tunai) || 0, tambah: Math.max(0, belanja - nilai), dipotong: voucherDipotong(tx) };
+  });
+}
+function ringkasLaporanVoucher(baris) {
+  const r = { lembar: 0, nilai: 0, kembali: 0, belanja: 0, dipotong: 0, per: new Map() };
+  baris.forEach(b => {
+    r.lembar += b.jumlah; r.nilai += b.nilai; r.kembali += b.kembali; r.belanja += b.belanja; r.dipotong += b.dipotong;
+    b.isi.forEach(x => { const p = r.per.get(x.nama) || { lembar: 0, nilai: 0 }; p.lembar += x.lembar || 1; p.nilai += x.nominal; r.per.set(x.nama, p); });
+  });
+  r.per = [...r.per].sort((a, b) => b[1].nilai - a[1].nilai);
+  return r;
+}
+const namaVoucherBaris = b => [...new Set(b.isi.map(x => x.nama))].join(', ') + (b.jumlah > 1 ? ` (${b.jumlah} lembar)` : '');
+const waktuVoucher = (tx, lengkap) => { const d = new Date(tx.waktu), jam = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }); return !tx.waktu ? '-' : lengkap ? `${d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}, ${jam}` : jam; };
+const lebihDariSehari = () => (document.getElementById('analytics-filter-type')?.value || 'hari') !== 'hari';
+
+// Kotak kecil di halaman Analisis: jumlah, nilai, dan 5 klaim terbaru
+function gambarKotakVoucher(daftarTx) {
+  const wadah = document.getElementById('analytics-vouchers-list');
+  if (!wadah) return;
+  const baris = dataLaporanVoucher(daftarTx), r = ringkasLaporanVoucher(baris), tombol = document.getElementById('lv-buka');
+  document.getElementById('lv-periode').textContent = periodeAnalisisTeks();
+  tombol.style.display = baris.length ? '' : 'none';
+  if (!baris.length) { wadah.innerHTML = '<div class="lv-kosong">Belum ada voucher yang diklaim pada periode ini.</div>'; return; }
+  const terbaru = [...baris].sort((a, b) => String(b.tx.waktu || '').localeCompare(String(a.tx.waktu || ''))).slice(0, 5), lengkap = lebihDariSehari();
+  wadah.innerHTML = `
+    <div class="lv-angka lv-angka-kecil"><div><span>Diklaim</span><strong>${formatRupiah(r.lembar)} voucher</strong></div><div><span>Nilai</span><strong>Rp ${formatRupiah(r.nilai)}</strong></div></div>
+    ${terbaru.map(b => `<div class="lv-klaim"><div><strong>${escapeHtml(b.nama)}</strong><span>${escapeHtml(waktuVoucher(b.tx, lengkap))}, ${escapeHtml(namaVoucherBaris(b))}</span></div><b>Rp ${formatRupiah(b.nilai)}</b></div>`).join('')}
+    ${baris.length > 5 ? `<button type="button" class="btn btn-secondary btn-sm lv-semua" onclick="openVoucherAnalyticsModal()">Lihat semua ${formatRupiah(baris.length)} nota</button>` : ''}`;
+}
+
 function openVoucherAnalyticsModal() {
   if (analyticsPeriodNeedsFullHistory()) return runWithFullTxHistory(() => openVoucherAnalyticsModal());
   const modal = document.getElementById('voucher-analytics-modal');
   if (!modal) return;
-
-  const filterType = document.getElementById('analytics-filter-type')?.value || 'hari';
-  const subtitleEl = document.getElementById('voucher-analytics-subtitle');
-  if (subtitleEl) {
-    if (filterType === 'hari') {
-      const d = document.getElementById('analytics-filter-date')?.value || getLocalISODate(new Date()).slice(0, 10);
-      subtitleEl.textContent = `Daftar pelanggan yang mengambil/menukarkan voucher pada tanggal ${d} beserta rincian barang belanjaannya.`;
-    } else if (filterType === 'rentang') {
-      const s = document.getElementById('analytics-filter-start-date')?.value || '';
-      const e = document.getElementById('analytics-filter-end-date')?.value || '';
-      subtitleEl.textContent = `Daftar pelanggan yang mengambil/menukarkan voucher pada rentang tanggal ${s} s/d ${e} beserta rincian barang belanjaannya.`;
-    } else if (filterType === 'bulan') {
-      const m = document.getElementById('analytics-filter-month')?.value || getLocalISODate(new Date()).slice(0, 7);
-      subtitleEl.textContent = `Daftar pelanggan yang mengambil/menukarkan voucher pada bulan ${m} beserta rincian barang belanjaannya.`;
-    } else {
-      subtitleEl.textContent = `Daftar pelanggan yang mengambil/menukarkan voucher pada periode yang dipilih beserta rincian barang belanjaannya.`;
-    }
-  }
-
+  saringLaporanVoucher.voucher = ''; saringLaporanVoucher.cari = '';
+  document.getElementById('lv-cari').value = '';
+  document.getElementById('voucher-analytics-subtitle').textContent = periodeAnalisisTeks();
+  const pilih = document.getElementById('lv-pilih');
+  pilih.innerHTML = ''; pilih.add(new Option('Semua voucher', ''));
+  ringkasLaporanVoucher(dataLaporanVoucher(getAnalyticsFilteredTxs())).per.map(x => x[0]).sort((a, b) => a.localeCompare(b, 'id')).forEach(n => pilih.add(new Option(n, n)));
   renderVoucherAnalyticsTable();
   modal.style.display = 'flex';
   modal.classList.add('active');
@@ -8592,308 +8597,67 @@ function closeVoucherAnalyticsModal() {
   modal.classList.remove('active');
 }
 
+// Dengan satu voucher dipilih, nota yang memakai beberapa voucher hanya dihitung senilai voucher itu
+function barisLaporanVoucher() {
+  const { voucher, cari } = saringLaporanVoucher, c = cari.trim().toLowerCase();
+  return dataLaporanVoucher(getAnalyticsFilteredTxs()).filter(b => (!voucher || b.isi.some(x => x.nama === voucher)) && (!c || [b.nama, b.tx.id_pelanggan, b.tx.id].some(x => String(x || '').toLowerCase().includes(c)))).map(b => { const isi = b.isi.filter(x => x.nama === voucher); return !voucher || isi.length === b.isi.length ? b : { ...b, isi, jumlah: isi.length, nilai: isi.reduce((a, x) => a + x.nominal, 0) }; }).sort((a, b) => String(b.tx.waktu || '').localeCompare(String(a.tx.waktu || '')));
+}
+const barangNota = tx => (Array.isArray(tx.items) ? tx.items : []).map(it => ({ nama: it.nama || '-', qty: `${formatRupiah(Number(it.qty) || 0)}${it.isBox ? ' ' + (it.namaBox || 'dus') : ''}`, sub: it.subtotal !== undefined ? Number(it.subtotal) || 0 : (Number(it.harga) || 0) * (Number(it.qty) || 0) }));
+const selisihVoucher = b => b.kembali > 0 ? `Kembali Rp ${formatRupiah(b.kembali)}` : b.tambah > 0 ? `Bayar Rp ${formatRupiah(b.tambah)}` : 'Pas';
+
 function renderVoucherAnalyticsTable() {
-  const container = document.getElementById('voucher-analytics-table-container');
-  if (!container) return;
-
-  const filteredTxs = getAnalyticsFilteredTxs();
-  const voucherTxs = filteredTxs.filter(tx => (tx.voucher_ditukar && Number(tx.voucher_ditukar) > 0) || (tx.diskon_voucher && Number(tx.diskon_voucher) > 0));
-
-  const totalCount = voucherTxs.reduce((sum, tx) => sum + (Number(tx.voucher_ditukar) || 1), 0);
-  // Hitung diskon riil voucher setelah dikurangi kelebihan kembalian tunai yang sudah dikasihkan ke anggota
-  const totalDiscount = voucherTxs.reduce((sum, tx) => {
-    const rawDisc = Number(tx.diskon_voucher) || 0;
-    const excess = Number(tx.kelebihan_voucher_tunai) || 0;
-    return sum + Math.max(0, rawDisc - excess);
-  }, 0);
-
-  const totalCountEl = document.getElementById('modal-voucher-total-count');
-  const totalDiscEl = document.getElementById('modal-voucher-total-discount');
-  if (totalCountEl) totalCountEl.textContent = `${totalCount} Voucher`;
-  if (totalDiscEl) totalDiscEl.textContent = `Rp ${formatRupiah(totalDiscount)}`;
-
-  if (voucherTxs.length === 0) {
-    container.innerHTML = `
-      <div style="text-align: center; color: var(--text-muted); padding: 2.5rem 1rem; background: var(--bg-surface-elevated); border-radius: var(--border-radius-md); border: 1px dashed var(--border-color);">
-        <svg viewBox="0 0 24 24" style="width: 36px; height: 36px; stroke: currentColor; fill: none; margin: 0 auto 0.5rem; opacity: 0.4;"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/></svg>
-        <p style="margin: 0; font-weight: 600;">Tidak ada voucher yang ditukarkan pada periode ini.</p>
-      </div>
-    `;
-    return;
-  }
-
-  let html = `
-    <div class="table-wrapper" style="border: 1px solid var(--border-color); border-radius: var(--border-radius-md); overflow-x: auto;">
-      <table class="data-table" style="width: 100%; border-collapse: collapse; font-size: 0.88rem;">
-        <thead>
-          <tr style="background: var(--bg-surface-elevated); text-align: left;">
-            <th style="width: 45px; text-align: center;">No</th>
-            <th style="width: 140px;">Waktu &amp; No. Nota</th>
-            <th style="width: 170px;">Nama Pelanggan</th>
-            <th style="width: 110px; text-align: center;">Voucher Diambil</th>
-            <th style="width: 150px; text-align: right;">Potongan Diskon Riil</th>
-            <th>Barang Belanjaan</th>
-            <th style="width: 120px; text-align: right;">Total Bayar</th>
-          </tr>
-        </thead>
-        <tbody>
-  `;
-
-  voucherTxs.forEach((tx, idx) => {
-    const custName = tx.nama_pelanggan || 'Pelanggan Umum';
-    const vCount = Number(tx.voucher_ditukar) || 1;
-    const rawDisc = Number(tx.diskon_voucher) || 0;
-    const excess = Number(tx.kelebihan_voucher_tunai) || 0;
-    const effectiveDisc = Math.max(0, rawDisc - excess);
-    const waktuStr = tx.waktu ? new Date(tx.waktu).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }) : '-';
-
-    let itemsHtml = '<span style="color:var(--text-muted);">-</span>';
-    if (Array.isArray(tx.items) && tx.items.length > 0) {
-      itemsHtml = tx.items.map(it => {
-        const itemPcs = it.isBox ? (it.qty * (it.isiBox || it.ratio || 1)) : it.qty;
-        const boxLabel = it.isBox ? ` (${it.namaBox || 'Dus'})` : '';
-        const sub = it.subtotal !== undefined ? it.subtotal : (it.harga * it.qty);
-        return `<div style="font-size: 0.82rem; margin-bottom: 2px;">• <b>${escapeHtml(it.nama)}</b> &times; ${it.qty}${boxLabel} <span style="color:var(--text-muted); font-size:0.75rem;">(Rp ${formatRupiah(sub)})</span></div>`;
-      }).join('');
-    }
-
-    const excessInfo = excess > 0 ? `<div style="font-size: 0.72rem; color: #b45309;">(Voucher Rp ${formatRupiah(rawDisc)}, kembali Rp ${formatRupiah(excess)})</div>` : '';
-
-    html += `
-      <tr style="border-bottom: 1px solid var(--border-color);">
-        <td style="text-align: center; color: var(--text-muted); font-weight: 600;">${idx + 1}</td>
-        <td>
-          <div style="font-weight: 600; color: var(--text-main); font-size: 0.82rem;">${waktuStr}</div>
-          <div style="font-family: monospace; font-size: 0.75rem; color: var(--color-primary); cursor: pointer;" onclick="closeVoucherAnalyticsModal(); showReceipt(transactions.find(t=>t.id==='${escapeHtml(tx.id)}'), transactions.find(t=>t.id==='${escapeHtml(tx.id)}')?.items);" title="Klik untuk lihat struk">#${escapeHtml(tx.id)}</div>
-        </td>
-        <td>
-          <div style="font-weight: 700; color: var(--text-main);">${escapeHtml(custName)}</div>
-          ${tx.id_pelanggan ? `<div style="font-size: 0.72rem; color: var(--text-muted);">ID: ${tx.id_pelanggan}</div>` : ''}
-        </td>
-        <td style="text-align: center;">
-          <span style="background: rgba(217, 119, 6, 0.15); color: #d97706; padding: 0.25rem 0.55rem; border-radius: 999px; font-weight: 800; font-size: 0.82rem;">🎟️ ${vCount} Vch</span>
-        </td>
-        <td style="text-align: right; font-weight: 700; color: #059669; font-family: monospace;">
-          -Rp ${formatRupiah(effectiveDisc)}
-          ${excessInfo}
-        </td>
-        <td style="max-width: 260px; line-height: 1.35;">
-          ${itemsHtml}
-        </td>
-        <td style="text-align: right; font-weight: 800; font-family: monospace; color: var(--text-main);">
-          Rp ${formatRupiah(tx.total || 0)}
-        </td>
-      </tr>
-    `;
+  const wadah = document.getElementById('voucher-analytics-table-container');
+  if (!wadah) return;
+  const baris = barisLaporanVoucher(), r = ringkasLaporanVoucher(baris), lengkap = lebihDariSehari();
+  document.getElementById('lv-angka').innerHTML = [['Voucher diklaim', formatRupiah(r.lembar)], ['Nilai voucher', 'Rp ' + formatRupiah(r.nilai)], ['Total belanja', 'Rp ' + formatRupiah(r.belanja)], ['Kembalian tunai', 'Rp ' + formatRupiah(r.kembali)]].map(x => `<div><span>${x[0]}</span><strong>${x[1]}</strong></div>`).join('');
+  const per = document.getElementById('lv-per');
+  per.style.display = r.per.length > 1 && !saringLaporanVoucher.voucher ? '' : 'none';
+  per.innerHTML = r.per.map(([n, p]) => `<div><span>${escapeHtml(n)}</span><span>${formatRupiah(p.lembar)} lembar</span><strong>Rp ${formatRupiah(p.nilai)}</strong></div>`).join('');
+  document.getElementById('lv-cetak').disabled = !baris.length;
+  if (!baris.length) { wadah.innerHTML = '<div class="lv-kosong">Tidak ada voucher yang cocok pada periode ini.</div>'; return; }
+  wadah.innerHTML = '<table class="lv-tabel"><thead><tr><th>Waktu</th><th>Anggota</th><th>Voucher</th><th class="kanan">Nilai</th><th class="kanan">Belanja</th><th class="kanan">Selisih</th></tr></thead><tbody></tbody></table>';
+  tampilSebagian(wadah.querySelector('tbody'), baris, b => {
+    const tr = document.createElement('tr'), barang = barangNota(b.tx);
+    tr.innerHTML = `
+      <td data-label="Waktu"><div>${escapeHtml(waktuVoucher(b.tx, lengkap))}</div><button type="button" class="lv-nota" title="Lihat struk">#${escapeHtml(b.tx.id)}</button></td>
+      <td data-label="Anggota"><strong>${escapeHtml(b.nama)}</strong>${b.tx.id_pelanggan ? `<small>${escapeHtml(b.tx.id_pelanggan)}</small>` : ''}</td>
+      <td data-label="Voucher"><div>${escapeHtml(namaVoucherBaris(b))}</div>${barang.length ? `<details><summary>${barang.length} barang</summary>${barang.map(x => `<div class="lv-barang"><span>${escapeHtml(x.nama)} x ${escapeHtml(x.qty)}</span><span>Rp ${formatRupiah(x.sub)}</span></div>`).join('')}</details>` : ''}</td>
+      <td data-label="Nilai" class="kanan"><strong>Rp ${formatRupiah(b.nilai)}</strong></td>
+      <td data-label="Belanja" class="kanan">Rp ${formatRupiah(b.belanja)}</td>
+      <td data-label="Selisih" class="kanan${b.kembali > 0 ? ' lv-kembali' : ''}">${selisihVoucher(b)}</td>`;
+    tr.querySelector('.lv-nota').onclick = () => { closeVoucherAnalyticsModal(); showReceipt(b.tx, b.tx.items); };
+    return tr;
   });
-
-  html += `
-        </tbody>
-      </table>
-    </div>
-  `;
-
-  container.innerHTML = html;
 }
 
-// Fungsi Cetak Dokumen Rincian Voucher & Belanjaan Pelanggan dengan Toolbar Preview
+// Cetak mengikuti pilihan voucher dan pencarian yang sedang tampil
 function printVoucherAnalyticsReport() {
-  const filteredTxs = getAnalyticsFilteredTxs();
-  const voucherTxs = filteredTxs.filter(tx => (tx.voucher_ditukar && Number(tx.voucher_ditukar) > 0) || (tx.diskon_voucher && Number(tx.diskon_voucher) > 0));
-
-  if (voucherTxs.length === 0) {
-    alert("Tidak ada data voucher yang ditukarkan pada periode ini untuk dicetak.");
-    return;
-  }
-
-  const filterType = document.getElementById('analytics-filter-type')?.value || 'hari';
-  let periodLabel = '';
-  if (filterType === 'hari') {
-    const d = document.getElementById('analytics-filter-date')?.value || getLocalISODate(new Date()).slice(0, 10);
-    periodLabel = `Tanggal: ${d}`;
-  } else if (filterType === 'rentang') {
-    const s = document.getElementById('analytics-filter-start-date')?.value || '';
-    const e = document.getElementById('analytics-filter-end-date')?.value || '';
-    periodLabel = `Rentang: ${s} s/d ${e}`;
-  } else if (filterType === 'bulan') {
-    const m = document.getElementById('analytics-filter-month')?.value || getLocalISODate(new Date()).slice(0, 7);
-    periodLabel = `Bulan: ${m}`;
-  } else if (filterType === 'tahun') {
-    const y = document.getElementById('analytics-filter-year')?.value || String(new Date().getFullYear());
-    periodLabel = `Tahun: ${y}`;
-  } else {
-    periodLabel = 'Semua Periode';
-  }
-
-  const totalCount = voucherTxs.reduce((sum, tx) => sum + (Number(tx.voucher_ditukar) || 1), 0);
-  const totalDiscount = voucherTxs.reduce((sum, tx) => {
-    const rawDisc = Number(tx.diskon_voucher) || 0;
-    const excess = Number(tx.kelebihan_voucher_tunai) || 0;
-    return sum + Math.max(0, rawDisc - excess);
-  }, 0);
-
-  const storeName = (receiptSettings && receiptSettings.name) ? receiptSettings.name : 'TOKO SAHIL';
-  const storeAddress = (receiptSettings && receiptSettings.address) ? receiptSettings.address : '';
-  const printTime = new Date().toLocaleString('id-ID');
-
-  let rowsHtml = '';
-  voucherTxs.forEach((tx, idx) => {
-    const custName = tx.nama_pelanggan || 'Pelanggan Umum';
-    const vCount = Number(tx.voucher_ditukar) || 1;
-    const rawDisc = Number(tx.diskon_voucher) || 0;
-    const excess = Number(tx.kelebihan_voucher_tunai) || 0;
-    const effectiveDisc = Math.max(0, rawDisc - excess);
-    const waktuStr = tx.waktu ? new Date(tx.waktu).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }) : '-';
-
-    let itemsText = '-';
-    if (Array.isArray(tx.items) && tx.items.length > 0) {
-      itemsText = tx.items.map(it => {
-        const sub = it.subtotal !== undefined ? it.subtotal : (it.harga * it.qty);
-        return `• ${it.nama} (${it.qty} pcs @${formatRupiah(it.harga)}) = Rp ${formatRupiah(sub)}`;
-      }).join('<br>');
-    }
-
-    const excessText = excess > 0 ? `<br><small style="color:#b45309;">(Voucher Rp ${formatRupiah(rawDisc)}, kembali Rp ${formatRupiah(excess)})</small>` : '';
-
-    rowsHtml += `
-      <tr style="border-bottom: 1px solid #cbd5e1; font-size: 11px;">
-        <td style="padding: 6px 8px; text-align: center; color: #64748b;">${idx + 1}</td>
-        <td style="padding: 6px 8px; font-family: monospace;">
-          <strong>#${escapeHtml(tx.id)}</strong><br>
-          <span style="color: #64748b;">${waktuStr}</span>
-        </td>
-        <td style="padding: 6px 8px;">
-          <strong>${escapeHtml(custName)}</strong>
-          ${tx.id_pelanggan ? `<br><small style="color: #64748b;">ID: ${tx.id_pelanggan}</small>` : ''}
-        </td>
-        <td style="padding: 6px 8px; text-align: center; font-weight: 700; color: #d97706;">
-          🎟️ ${vCount} Vch
-        </td>
-        <td style="padding: 6px 8px; text-align: right; font-family: monospace; font-weight: 700; color: #059669;">
-          -Rp ${formatRupiah(effectiveDisc)}
-          ${excessText}
-        </td>
-        <td style="padding: 6px 8px; line-height: 1.4;">
-          ${itemsText}
-        </td>
-        <td style="padding: 6px 8px; text-align: right; font-family: monospace; font-weight: 800;">
-          Rp ${formatRupiah(tx.total || 0)}
-        </td>
-      </tr>
-    `;
-  });
-
-  const printWindow = window.open('', '_blank', 'width=950,height=750');
-  if (!printWindow) {
-    alert("Popup browser terblokir! Harap izinkan popup untuk mencetak laporan.");
-    return;
-  }
-
-  const printHtml = `
-    <!DOCTYPE html>
-    <html lang="id">
-    <head>
-      <meta charset="UTF-8">
-      <title>Laporan Rincian Penukaran Voucher - ${escapeHtml(storeName)}</title>
-      <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; padding: 20px; color: #0f172a; font-size: 12px; line-height: 1.4; background: #fff; }
-        .header { text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; }
-        .header h2 { margin: 0; font-size: 20px; text-transform: uppercase; letter-spacing: 0.5px; }
-        .header p { margin: 2px 0; color: #475569; font-size: 12px; }
-        .summary-banner { display: flex; justify-content: space-between; background: #fffbeb; border: 1.5px solid #fde68a; border-radius: 8px; padding: 12px 16px; margin-bottom: 18px; font-size: 12px; flex-wrap: wrap; gap: 10px; }
-        table { width: 100%; border-collapse: collapse; margin-bottom: 20px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; }
-        th { background: #f8fafc; border-top: 1px solid #cbd5e1; border-bottom: 2px solid #cbd5e1; padding: 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.3px; color: #475569; }
-        @media print {
-          body { padding: 0; }
-          .no-print { display: none !important; }
-          @page { size: landscape; margin: 10mm; }
-        }
-      </style>
-    </head>
-    <body>
-      <div class="no-print" style="margin-bottom: 15px; text-align: right;">
-        <button onclick="window.print()" style="padding: 8px 16px; background: #d97706; color: #fff; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 13px;">🖨️ Cetak Dokumen</button>
-        <button type="button" onclick="downloadPopupDocJPG()" style="padding: 8px 16px; background: #0284c7; color: #fff; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 13px; margin-left: 8px;">🖼️ Simpan JPG</button>
-        <script src="lib/html2canvas.min.js"></script>
-        <script>
-          function downloadPopupDocJPG() {
-            const btn = event ? event.target.closest('button') : null;
-            if (btn) { btn.textContent = '⏳ Memproses...'; btn.disabled = true; }
-            html2canvas(document.body, {
-              scale: 2,
-              useCORS: true,
-              backgroundColor: '#ffffff',
-              ignoreElements: function(el) {
-                return !!(el.classList && (el.classList.contains('no-print') || el.classList.contains('preview-toolbar')));
-              }
-            }).then(canvas => {
-              const a = document.createElement('a');
-              a.href = canvas.toDataURL('image/jpeg', 0.95);
-              a.download = 'Laporan_Voucher_' + Date.now() + '.jpg';
-              document.body.appendChild(a);
-              a.click();
-              document.body.removeChild(a);
-              if (btn) { btn.textContent = '✅ Berhasil!'; setTimeout(() => { btn.innerHTML = '🖼️ Simpan JPG'; btn.disabled = false; }, 2000); }
-            }).catch(err => {
-              alert('Gagal simpan JPG: ' + err.message);
-              if (btn) { btn.innerHTML = '🖼️ Simpan JPG'; btn.disabled = false; }
-            });
-          }
-        </script>
-        <button onclick="window.close()" style="padding: 8px 16px; background: #64748b; color: #fff; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 13px; margin-left: 8px;">Tutup</button>
-      </div>
-
-      <div class="header">
-        <h2>${escapeHtml(storeName)}</h2>
-        ${storeAddress ? `<p>${escapeHtml(storeAddress)}</p>` : ''}
-        <h3 style="margin: 8px 0 2px 0; font-size: 16px; color: #b45309;">LAPORAN RINCIAN PENUKARAN VOUCHER &amp; BELANJAAN</h3>
-        <p style="font-weight: 700; color: #334155; margin: 2px 0;">${periodLabel}</p>
-        <p style="font-size: 11px; color: #64748b; margin: 2px 0;">Dicetak pada: ${printTime}</p>
-      </div>
-
-      <div class="summary-banner">
-        <div>
-          <span style="color: #92400e;">Total Voucher Ditukar:</span>
-          <strong style="color: #b45309; font-size: 14px; margin-left: 4px;">${totalCount} Voucher</strong>
-        </div>
-        <div>
-          <span style="color: #92400e;">Total Potongan Diskon Riil:</span>
-          <strong style="color: #059669; font-size: 14px; margin-left: 4px;">Rp ${formatRupiah(totalDiscount)}</strong>
-        </div>
-        <div>
-          <span style="color: #92400e;">Total Transaksi Pakai Voucher:</span>
-          <strong style="color: #0f172a; font-size: 14px; margin-left: 4px;">${voucherTxs.length} Nota</strong>
-        </div>
-      </div>
-
-      <table>
-        <thead>
-          <tr>
-            <th style="width: 40px; text-align: center;">No</th>
-            <th style="width: 140px; text-align: left;">Waktu &amp; No. Nota</th>
-            <th style="width: 150px; text-align: left;">Nama Pelanggan</th>
-            <th style="width: 90px; text-align: center;">Voucher</th>
-            <th style="width: 140px; text-align: right;">Diskon Riil</th>
-            <th style="text-align: left;">Rincian Barang Belanjaan</th>
-            <th style="width: 110px; text-align: right;">Total Bayar</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
-
-      <div style="margin-top: 25px; display: flex; justify-content: space-between; font-size: 11px; text-align: center;">
-        <div>Petugas Kasir:<br><br><br><br>( ${escapeHtml(activeCashier || 'Kasir')} )</div>
-        <div>Mengetahui Pemilik / Pengelola Toko:<br><br><br><br>( .................................................... )</div>
-      </div>
-    </body>
-    </html>
-  `;
-
-  printWindow.document.open();
-  printWindow.document.write(printHtml);
-  printWindow.document.close();
+  const baris = barisLaporanVoucher();
+  if (!baris.length) { alert('Tidak ada voucher untuk dicetak pada periode ini.'); return; }
+  const r = ringkasLaporanVoucher(baris), lengkap = lebihDariSehari(), toko = receiptSettings?.name || 'TOKO', alamat = receiptSettings?.address || '', rp = v => 'Rp ' + formatRupiah(v);
+  const w = window.open('', '_blank', 'width=950,height=750');
+  if (!w) { alert('Jendela cetak diblokir browser. Izinkan pop-up, lalu coba lagi.'); return; }
+  w.document.write(`<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><base href="${escapeHtml(document.baseURI)}"><title>Laporan Voucher Diklaim - ${escapeHtml(toko)}</title><style>
+    body { font-family: "Segoe UI", Roboto, Arial, sans-serif; padding: 20px; color: #0f172a; font-size: 12px; line-height: 1.4; background: #fff; }
+    h1 { margin: 0; font-size: 18px; } h2 { margin: 10px 0 2px; font-size: 15px; } p { margin: 2px 0; color: #475569; }
+    header { border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; } th, td { padding: 5px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid #cbd5e1; }
+    th { border-bottom: 1.5px solid #0f172a; font-size: 11px; } .k { text-align: right; white-space: nowrap; } tfoot td { font-weight: 700; border-top: 1.5px solid #0f172a; border-bottom: 0; } tr { page-break-inside: avoid; } small { color: #475569; }
+    .ringkas { width: auto; min-width: 50%; } .ttd { display: flex; justify-content: space-between; margin-top: 28px; text-align: center; }
+    .alat { text-align: right; margin-bottom: 12px; } .alat button { padding: 8px 16px; margin-left: 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; font-weight: 700; cursor: pointer; }
+    @media print { body { padding: 0; } .alat { display: none; } @page { size: A4 portrait; margin: 10mm; } }
+  </style></head><body>
+    <div class="alat no-print"><button onclick="window.print()">Cetak</button><button onclick="simpanJPG(this)">Simpan JPG</button><button onclick="window.close()">Tutup</button></div>
+    <header><h1>${escapeHtml(toko)}</h1>${alamat ? `<p>${escapeHtml(alamat)}</p>` : ''}<h2>Laporan Voucher Diklaim</h2><p>${escapeHtml(periodeAnalisisTeks())}${saringLaporanVoucher.voucher ? ', voucher: ' + escapeHtml(saringLaporanVoucher.voucher) : ''}</p><p>Dicetak ${escapeHtml(new Date().toLocaleString('id-ID'))}</p></header>
+    <table class="ringkas"><thead><tr><th>Nama voucher</th><th class="k">Lembar</th><th class="k">Nilai</th></tr></thead><tbody>${r.per.map(([n, p]) => `<tr><td>${escapeHtml(n)}</td><td class="k">${formatRupiah(p.lembar)}</td><td class="k">${rp(p.nilai)}</td></tr>`).join('')}</tbody></table>
+    <table><thead><tr><th>No</th><th>Waktu</th><th>Anggota</th><th>Voucher dan barang</th><th class="k">Nilai voucher</th><th class="k">Belanja</th><th class="k">Selisih</th></tr></thead><tbody>
+      ${baris.map((b, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(waktuVoucher(b.tx, lengkap))}<br><small>#${escapeHtml(b.tx.id)}</small></td><td><strong>${escapeHtml(b.nama)}</strong>${b.tx.id_pelanggan ? `<br><small>${escapeHtml(b.tx.id_pelanggan)}</small>` : ''}</td><td>${escapeHtml(namaVoucherBaris(b))}<br><small>${barangNota(b.tx).map(x => `${escapeHtml(x.nama)} x ${escapeHtml(x.qty)}`).join(', ')}</small></td><td class="k">${rp(b.nilai)}</td><td class="k">${rp(b.belanja)}</td><td class="k">${selisihVoucher(b)}</td></tr>`).join('')}
+    </tbody><tfoot><tr><td colspan="4">Total ${formatRupiah(r.lembar)} voucher dari ${formatRupiah(baris.length)} nota</td><td class="k">${rp(r.nilai)}</td><td class="k">${rp(r.belanja)}</td><td class="k">Kembali ${rp(r.kembali)}</td></tr></tfoot></table>
+    <div class="ttd"><div>Kasir<br><br><br><br>( ${escapeHtml(activeCashier || 'Kasir')} )</div><div>Pemilik / Pengelola<br><br><br><br>( .............................. )</div></div>
+    <script src="lib/html2canvas.min.js"><\/script><script>
+      function simpanJPG(t) { const s = t.textContent; t.textContent = 'Memproses...'; t.disabled = true; html2canvas(document.body, { scale: 2, backgroundColor: '#ffffff', ignoreElements: e => e.classList && e.classList.contains('no-print') }).then(c => { const a = document.createElement('a'); a.href = c.toDataURL('image/jpeg', 0.95); a.download = 'Laporan_Voucher.jpg'; document.body.appendChild(a); a.click(); a.remove(); }).catch(e => alert('Gagal simpan JPG: ' + e.message)).finally(() => { t.textContent = s; t.disabled = false; }); }
+    <\/script></body></html>`);
+  w.document.close();
 }
 
 function toggleShoppingItemDone(checkbox) {
@@ -10863,11 +10627,11 @@ function isiPembayaranDariTransaksiLama() {
     el('cash-received').value = formatRupiah(tx.bayar);
   }
   if (Number(tx.poin_ditukar) > 0 && el('redeem-points-input')) el('redeem-points-input').value = tx.poin_ditukar;
-  const vids = new Set((customVouchers || []).filter(cv => (Array.isArray(cv.allocations) ? cv.allocations : []).some(x => x.txId === tx.id)).map(cv => String(cv.id)));
-  if (c && vids.size && !bon) {
+  const lembar = (customVouchers || []).flatMap(cv => (Array.isArray(cv.allocations) ? cv.allocations : []).filter(x => x && x.txId === tx.id).map(x => cv.id + '|' + (parseInt(x.nominal) || 0)));
+  if (c && lembar.length && !bon) {
     if (el('chk-enable-voucher-payment')) el('chk-enable-voucher-payment').checked = true;
     if (el('voucher-options-expand-container')) el('voucher-options-expand-container').style.display = 'block';
-    document.querySelectorAll('.checkout-voucher-checkbox').forEach(cb => { if (vids.has(String(cb.getAttribute('data-vid')))) { cb.checked = true; selectedCustomVoucherKeys.add(cb.getAttribute('data-key')); } });
+    document.querySelectorAll('.checkout-voucher-checkbox').forEach(cb => { const i = lembar.indexOf(cb.getAttribute('data-vid') + '|' + cb.getAttribute('data-nominal')); if (i >= 0) { lembar.splice(i, 1); cb.checked = true; selectedCustomVoucherKeys.add(cb.getAttribute('data-key')); } });
     updateSelectedVouchersCountLabel();
   }
   if (c && Number(tx.bayar_tabungan) > 0 && el('chk-use-savings-payment')) { el('chk-use-savings-payment').checked = true; toggleUseSavingsPayment(true); }
@@ -11911,6 +11675,7 @@ async function processCheckout() {
     poin_ditukar: redeemPoints, // Track poin ditukar
     diskon_voucher: voucherDiscount, // Track nilai total voucher yang dipakai
     voucher_ditukar: redeemVouchers, // Track jumlah lembar voucher
+    voucher_rincian: isVoucherMode && !(txLama && Number(txLama.diskon_voucher) > 0 && !txLama.voucher_rincian) ? rincianVoucher(voucherDicentang()) : [],
     kelebihan_voucher_tunai: voucherExcessChange, // Kembalian tunai dari kelebihan voucher
     bayar_tabungan: savingsDeduction, // Track pembayaran pakai saldo tabungan
     bayar: cash,
@@ -11957,22 +11722,11 @@ async function processCheckout() {
     if (isVoucherMode) {
       if (redeemVouchers > 0) {
         // Tandai hanya voucher-voucher yang dicentang kasir
-        const selectedVoucherCheckboxes = voucherDicentang();
-        const selectedVidSet = new Set();
-        selectedVoucherCheckboxes.forEach(cb => {
-          const vid = cb.getAttribute('data-vid');
-          if (vid) selectedVidSet.add(vid);
-        });
-
-        customVouchers.forEach(cv => {
-          if (!selectedVidSet.has(cv.id)) return;
-          cv.allocations.forEach(alloc => {
-            if ((alloc.anggotaId === customer.id || alloc.anggotaId === customer.kode_anggota) && alloc.status === 'belum_diambil') {
-              alloc.status = 'sudah_diambil';
-              alloc.tanggalAmbil = now.toISOString();
-              alloc.txId = txId;
-            }
-          });
+        // Satu centang = satu lembar, supaya lembar lain dari voucher yang sama tidak ikut hangus
+        voucherDicentang().forEach(cb => {
+          const cv = customVouchers.find(v => v && v.id === cb.getAttribute('data-vid')), nominal = parseInt(cb.getAttribute('data-nominal')) || 0;
+          const alloc = (cv?.allocations || []).find(a => a && !sudahDipakai(a) && (parseInt(a.nominal) || 0) === nominal && voucherMilik(a, customer));
+          if (alloc) Object.assign(alloc, { status: 'sudah_diambil', tanggalAmbil: now.toISOString(), txId });
         });
         saveCustomVouchersLocally();
       }
@@ -13261,14 +13015,15 @@ function shareRevenueToWhatsApp() {
     });
 
     const txDiscount = Math.max(0, txSubtotal - Number(tx.total) || 0);
-    const txNetProfit = txNetProfitBeforeDiscount - txDiscount;
+    const potongVoucher = voucherDipotong(tx), nilaiTx = (Number(tx.total) || 0) - potongVoucher;
+    const txNetProfit = txNetProfitBeforeDiscount - txDiscount - potongVoucher;
     netProfit += txNetProfit;
     grossHpp += txBuyTotal;
 
     if (!isNonCash || tx.diganti_cash === true) {
-      revenue += (Number(tx.total) || 0);
+      revenue += nilaiTx;
     }
-    methodsBreakdown[metode] = (methodsBreakdown[metode] || 0) + (Number(tx.total) || 0);
+    methodsBreakdown[metode] = (methodsBreakdown[metode] || 0) + nilaiTx;
   });
 
   let totalDebt = 0;
@@ -18652,6 +18407,7 @@ function saveEditedTransaction() {
   tx.bayar = cash;
   tx.kembalian = kembalian;
   tx.metode_pembayaran = metode;
+  if (!(Number(tx.diskon_voucher) > 0 && !tx.voucher_rincian)) tx.voucher_rincian = rincianVoucher([...selectedVoucherCheckboxes]);
   tx.diskon_voucher = voucherDiscount;
   tx.voucher_ditukar = redeemVouchers;
   tx.kelebihan_voucher_tunai = voucherExcessChange;
@@ -18964,20 +18720,21 @@ function printDailyReport() {
     });
     
     const txDiscount = Math.max(0, txSubtotal - (Number(tx.total) || 0));
-    const txNet = (txSubtotal - txBuyTotal) - txDiscount;
+    const potongVoucher = voucherDipotong(tx), nilaiTx = (Number(tx.total) || 0) - potongVoucher;
+    const txNet = (txSubtotal - txBuyTotal) - txDiscount - potongVoucher;
     
     netProfit += txNet;
     grossHpp += txBuyTotal;
     
     if (!isNonCash || tx.diganti_cash === true) {
-      revenue += (Number(tx.total) || 0);
+      revenue += nilaiTx;
     }
     
     if (!paymentMethodsStats[metode]) {
       paymentMethodsStats[metode] = { count: 0, total: 0 };
     }
     paymentMethodsStats[metode].count += 1;
-    paymentMethodsStats[metode].total += (Number(tx.total) || 0);
+    paymentMethodsStats[metode].total += nilaiTx;
   });
   
   // Hitung Penerimaan Pembayaran Hutang pada periode ini
@@ -20816,9 +20573,23 @@ function buatShiftBaru(nama, jenis, modal) {
 const pelunasanTunai = p => !!p && (p.metode === 'Tunai' || p.metode === 'Bon' || p.diganti_cash === true || !p.metode);
 const pelunasanDP = p => /^(uang muka|dp)\b/i.test(String((p && p.catatan) || ''));
 
+// ─── NILAI VOUCHER: DIGANTI UANG FISIK, ATAU DIPOTONG DARI PENDAPATAN KASIR ───
+// tx.voucher_rincian = [{ id, nominal, potong }]. Transaksi lama tidak punya rincian dan hitungannya dibiarkan seperti semula
+const voucherPotongKasir = v => !!v && v.sumberUang === 'kasir';
+const jumlahRincianVoucher = (tx, potong) => (tx && Array.isArray(tx.voucher_rincian) ? tx.voucher_rincian : []).reduce((a, x) => a + (x && !!x.potong === potong ? Number(x.nominal) || 0 : 0), 0);
+const voucherDipotong = tx => jumlahRincianVoucher(tx, true);
+const voucherFisik = tx => jumlahRincianVoucher(tx, false);
+function rincianVoucher(kotak) {
+  const m = new Map();
+  kotak.forEach(cb => { const id = cb.getAttribute('data-vid'); m.set(id, (m.get(id) || 0) + (parseInt(cb.getAttribute('data-nominal')) || 0)); });
+  return [...m].map(([id, nominal]) => ({ id, nominal, potong: voucherPotongKasir(customVouchers.find(v => v && v.id === id)) }));
+}
+
 // Uang tunai bersih yang masuk (atau keluar, bila minus) laci dari sebuah transaksi, termasuk semua cicilannya
 function kasTunaiTransaksi(tx) {
-  if (!tx) return 0;
+  return tx ? kasTanpaPengganti(tx) + voucherFisik(tx) : 0;
+}
+function kasTanpaPengganti(tx) {
   const n = v => Number(v) || 0;
   const cicilan = (Array.isArray(tx.riwayat_pelunasan) ? tx.riwayat_pelunasan : []);
   const lunas = cicilan.filter(pelunasanTunai).reduce((a, p) => a + n(p.bayar), 0);
@@ -20826,16 +20597,16 @@ function kasTunaiTransaksi(tx) {
   const bersih = n(tx.bayar) - n(tx.kembalian);
   const m = tx.metode_pembayaran || 'Tunai';
   if (tx.status_pembayaran === 'Bon' || m === 'Bon' || cicilan.length) return Math.max(lunas, ['QRIS', 'Transfer', 'Debit'].includes(m) ? 0 : bersih);
-  if (m === 'Tabungan') return tx.diganti_cash === true ? n(tx.total) : -n(tx.kelebihan_voucher_tunai);
+  if (m === 'Tabungan') return tx.diganti_cash === true ? n(tx.total) - n(tx.diskon_voucher) : -n(tx.kelebihan_voucher_tunai);
   const tabungan = tx.diganti_cash === true ? n(tx.bayar_tabungan) : 0;
   if (m === 'Tunai' || tx.diganti_cash === true) return bersih + tabungan;
   return -n(tx.kelebihan_voucher_tunai);
 }
 
 // Catat selisih uang saat transaksi diedit, supaya shift yang mengedit hanya menanggung selisihnya
-function catatKoreksiKas(tx, kasLama) {
+function catatKoreksiKas(tx, kasLama, tanda = {}) {
   const beda = kasTunaiTransaksi(tx) - kasLama;
-  if (beda) tx.koreksi_kas = [...(Array.isArray(tx.koreksi_kas) ? tx.koreksi_kas : []), { waktu: new Date().toISOString(), kasir: activeCashier || 'Kasir', id_shift: idShiftKini(), selisih: beda }];
+  if (beda) tx.koreksi_kas = [...(Array.isArray(tx.koreksi_kas) ? tx.koreksi_kas : []), { waktu: new Date().toISOString(), kasir: activeCashier || 'Kasir', id_shift: idShiftKini(), selisih: beda, ...tanda }];
 }
 
 function hitungKasShift(shift) {
@@ -20847,13 +20618,15 @@ function hitungKasShift(shift) {
     const t = waktu ? new Date(waktu).getTime() : 0;
     return t >= mulai && t <= akhir && (!nama || nama === shift.nama_kasir);
   };
-  const h = { transaksi: 0, tunai: 0, pelunasan: 0, koreksi: 0, kasMasuk: 0, kasKeluar: 0, bayarSales: 0, nonTunai: 0, omzet: 0 };
+  const h = { transaksi: 0, tunai: 0, pelunasan: 0, koreksi: 0, voucher: 0, kasMasuk: 0, kasKeluar: 0, bayarSales: 0, nonTunai: 0, omzet: 0 };
   transactions.forEach(tx => {
     const koreksi = Array.isArray(tx.koreksi_kas) ? tx.koreksi_kas : [];
     const cicilan = (Array.isArray(tx.riwayat_pelunasan) ? tx.riwayat_pelunasan : []).filter(p => pelunasanTunai(p) && !pelunasanDP(p));
     if (milik(tx.id_shift, tx.waktu, tx.kasir)) {
       const jumlah = (a, f) => a.reduce((x, y) => x + (Number(f(y)) || 0), 0);
-      h.tunai += kasTunaiTransaksi(tx) - jumlah(cicilan, p => p.bayar) - jumlah(koreksi, k => k.selisih);
+      const pengganti = voucherFisik(tx) - jumlah(koreksi.filter(k => k.voucher), k => k.selisih);
+      h.voucher += pengganti;
+      h.tunai += kasTunaiTransaksi(tx) - pengganti - jumlah(cicilan, p => p.bayar) - jumlah(koreksi, k => k.selisih);
       if (!tx.is_manual_debt) {
         h.transaksi++;
         h.omzet += Number(tx.total) || 0;
@@ -20861,7 +20634,7 @@ function hitungKasShift(shift) {
       }
     }
     cicilan.forEach(p => { if (milik(p.id_shift, p.waktu, p.kasir)) h.pelunasan += Number(p.bayar) || 0; });
-    koreksi.forEach(k => { if (milik(k.id_shift, k.waktu, k.kasir)) h.koreksi += Number(k.selisih) || 0; });
+    koreksi.forEach(k => { if (milik(k.id_shift, k.waktu, k.kasir)) h[k.voucher ? 'voucher' : 'koreksi'] += Number(k.selisih) || 0; });
   });
   (Array.isArray(expenses) ? expenses : []).forEach(e => {
     if (!e || e.sumberDana !== 'laci_kasir' || !milik(e.id_shift, e.tanggal, e.staff || e.pencatat)) return;
@@ -20873,7 +20646,7 @@ function hitungKasShift(shift) {
     if (b && b.id_shift === shift.id_shift && (b.sumberDana || d.sumberDana) === 'saldo_penjualan') h.bayarSales += Number(b.nominal) || 0;
   }));
   h.modal = Number(shift.modal_awal) || 0;
-  h.masuk = h.tunai + h.pelunasan + h.koreksi;
+  h.masuk = h.tunai + h.pelunasan + h.koreksi + h.voucher;
   h.estimasi = h.modal + h.masuk + h.kasMasuk - h.kasKeluar - h.bayarSales;
   return h;
 }
@@ -20969,7 +20742,7 @@ function openShiftModal() {
           <div style="font-size: 0.85rem; color: var(--text-muted); text-align: center; margin-top: 0.4rem; font-weight: 600;">Uang yang Seharusnya Ada di Laci</div>
           <h3 id="shift-estimasi" style="color: #16a34a; font-size: 1.8rem; margin: 0 0 0.5rem; font-weight: 800; text-align: center;">Rp ${formatRupiah(h.estimasi)}</h3>
           <div style="font-size: 0.8rem; color: var(--text-muted); display: flex; flex-direction: column; gap: 0.2rem;">
-            ${baris('Modal awal', h.modal, ' ')}${baris('Penjualan tunai', h.tunai)}${baris('Pelunasan bon tunai', h.pelunasan)}${baris('Selisih edit transaksi lama', h.koreksi)}${baris('Kas masuk', h.kasMasuk)}${baris('Biaya / kas keluar', -h.kasKeluar)}${baris('Bayar nota sales', -h.bayarSales)}
+            ${baris('Modal awal', h.modal, ' ')}${baris('Penjualan tunai', h.tunai)}${baris('Uang fisik pengganti voucher', h.voucher)}${baris('Pelunasan bon tunai', h.pelunasan)}${baris('Selisih edit transaksi lama', h.koreksi)}${baris('Kas masuk', h.kasMasuk)}${baris('Biaya / kas keluar', -h.kasKeluar)}${baris('Bayar nota sales', -h.bayarSales)}
           </div>
         </div>
         <div class="form-group" style="margin-bottom: 0;">
@@ -21050,6 +20823,7 @@ async function submitCloseStaffShift() {
       total_omzet: h.omzet,
       total_non_tunai: h.nonTunai,
       total_uang_masuk: h.masuk,
+      pengganti_voucher: h.voucher,
       kas_masuk_laci: h.kasMasuk,
       kas_keluar_laci: h.kasKeluar,
       bayar_sales: h.bayarSales,
@@ -21150,6 +20924,7 @@ async function shareShiftReportToWhatsApp(shift) {
     `💵 Modal Awal: *${rp(shift.modal_awal)}*`,
     shift.selisih_serah_terima ? `⚠️ Beda dengan sisa laci ${shift.titipan_dari || ''}: *${teksSelisih(shift.selisih_serah_terima)}*` : null,
     `🛒 Uang Tunai Masuk: *${rp(shift.total_uang_masuk)}*`,
+    shift.pengganti_voucher > 0 ? `🎟️ Termasuk pengganti voucher: *${rp(shift.pengganti_voucher)}*` : null,
     shift.kas_masuk_laci > 0 ? `📥 Kas Masuk: *${rp(shift.kas_masuk_laci)}*` : null,
     shift.kas_keluar_laci > 0 ? `📤 Biaya/Kas Keluar: *${rp(shift.kas_keluar_laci)}*` : null,
     shift.bayar_sales > 0 ? `🚚 Bayar Nota Sales: *${rp(shift.bayar_sales)}*` : null, garis,
@@ -23126,6 +22901,7 @@ async function saveCustomVoucher(event) {
     namaVoucher,
     kategori,
     tanggalMulai: getLocalISODate().slice(0, 10),
+    sumberUang: document.querySelector('input[name="cv-sumber-uang"]:checked')?.value === 'kasir' ? 'kasir' : 'fisik',
     tipeKadaluarsa: expiryType,
     tanggalKadaluarsa: expiryDate,
     allocations
@@ -23337,7 +23113,7 @@ function terapkanImporVoucher(h) {
   h.program.forEach((p, i) => {
     let v = p.lama;
     if (!v) {
-      v = { id: `VCH-${Date.now()}-${i + 1}`, namaVoucher: p.nama, kategori: p.kategori || 'Umum', tanggalMulai: getLocalISODate().slice(0, 10), tipeKadaluarsa: 'tanpa_kadaluarsa', tanggalKadaluarsa: null, allocations: [] };
+      v = { id: `VCH-${Date.now()}-${i + 1}`, namaVoucher: p.nama, kategori: p.kategori || 'Umum', tanggalMulai: getLocalISODate().slice(0, 10), sumberUang: 'fisik', tipeKadaluarsa: 'tanpa_kadaluarsa', tanggalKadaluarsa: null, allocations: [] };
       customVouchers.push(v); cat.program.push(v.id);
     } else if (p.gantiTanggal) cat.tanggal.push([v.id, v.tipeKadaluarsa || 'tanpa_kadaluarsa', v.tanggalKadaluarsa || null]);
     if (p.sampai) { const s = p.sampai === 'selamanya'; v.tipeKadaluarsa = s ? 'tanpa_kadaluarsa' : 'tanggal'; v.tanggalKadaluarsa = s ? null : p.sampai; }
@@ -23609,20 +23385,17 @@ async function batalkanUploadHutang() {
 
 // ─── KELOLA VOUCHER: LIHAT, EDIT, DAN HAPUS SATU VOUCHER UNTUK SEMUA PENERIMANYA ───
 const KUNCI_HAPUS_VOUCHER = 'kasir_voucher_terakhir_dihapus';
-let voucherSedangDiedit = null;
 const sudahDipakai = a => !!a && a.status === 'sudah_diambil';
 const batasVoucher = v => v.tipeKadaluarsa === 'tanpa_kadaluarsa' || !v.tanggalKadaluarsa ? '' : String(v.tanggalKadaluarsa).slice(0, 10);
 
 function bukaKelolaVoucher() {
   const m = document.getElementById('kelola-voucher-modal');
   if (!m) return;
-  voucherSedangDiedit = null;
   m.style.display = 'flex'; m.classList.add('active');
   gambarKelolaVoucher();
 }
 function tutupKelolaVoucher() {
   const m = document.getElementById('kelola-voucher-modal');
-  voucherSedangDiedit = null;
   if (m) { m.style.display = 'none'; m.classList.remove('active'); }
 }
 
@@ -23639,67 +23412,86 @@ function gambarKelolaVoucher() {
     const el = document.createElement('div');
     el.className = 'kv-baris'; el.dataset.id = v.id;
     el.style.cssText = 'padding: 0.9rem 0; border-bottom: 1px solid var(--border-color);';
-    if (String(voucherSedangDiedit) === String(v.id)) {
-      el.innerHTML = `
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem;">
-          <label style="margin: 0; font-size: 0.82rem; font-weight: 700;">Nama voucher<input type="text" class="edit-tx-input kv-nama" maxlength="80" value="${escapeHtml(v.namaVoucher || '')}" style="margin-top: 0.25rem;"></label>
-          <label style="margin: 0; font-size: 0.82rem; font-weight: 700;">Kategori<input type="text" class="edit-tx-input kv-kategori" maxlength="40" value="${escapeHtml(v.kategori || 'Umum')}" style="margin-top: 0.25rem;"></label>
-          <label style="margin: 0; font-size: 0.82rem; font-weight: 700;">Berlaku sampai<input type="date" class="edit-tx-input kv-batas" value="${escapeHtml(batas)}" style="margin-top: 0.25rem;"><span style="display: block; margin-top: 0.25rem; font-weight: 400; color: var(--text-muted);">Kosongkan kalau selamanya</span></label>
+    el.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+        <div style="flex: 1 1 260px; min-width: 0;">
+          <div style="font-weight: 800; color: var(--text-main); overflow-wrap: anywhere;">${escapeHtml(v.namaVoucher || 'Voucher')} <span style="font-weight: 400; color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(v.kategori || 'Umum')}</span></div>
+          <div style="font-size: 0.84rem; color: var(--text-muted); margin-top: 2px;">${formatRupiah(semua.length)} penerima, ${formatRupiah(pakai)} sudah dipakai, ${formatRupiah(sisa.length)} belum${sisa.length ? ` (Rp ${formatRupiah(total)})` : ''}</div>
+          <div style="font-size: 0.84rem; color: ${aktif ? 'var(--text-muted)' : '#b91c1c'};">${batas ? (aktif ? 'Berlaku sampai ' : 'Sudah kadaluarsa sejak ') + tglVoucher(batas) : 'Berlaku selamanya'}</div>
+          <div style="font-size: 0.84rem; color: ${voucherPotongKasir(v) ? '#b45309' : 'var(--text-muted)'};">${voucherPotongKasir(v) ? 'Dipotong dari pendapatan kasir' : 'Diganti uang fisik'}</div>
         </div>
-        <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.75rem;">
-          <button type="button" class="btn btn-secondary btn-sm kv-batal">Batal</button>
-          <button type="button" class="btn btn-primary btn-sm kv-simpan">Simpan</button>
-        </div>`;
-      el.querySelector('.kv-batal').onclick = () => { voucherSedangDiedit = null; gambarKelolaVoucher(); };
-      el.querySelector('.kv-simpan').onclick = () => simpanEditVoucher(v.id, el);
-      el.querySelectorAll('input').forEach(i => { i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); simpanEditVoucher(v.id, el); } }; });
-    } else {
-      el.innerHTML = `
-        <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
-          <div style="flex: 1 1 260px; min-width: 0;">
-            <div style="font-weight: 800; color: var(--text-main); overflow-wrap: anywhere;">${escapeHtml(v.namaVoucher || 'Voucher')} <span style="font-weight: 400; color: var(--text-muted); font-size: 0.82rem;">${escapeHtml(v.kategori || 'Umum')}</span></div>
-            <div style="font-size: 0.84rem; color: var(--text-muted); margin-top: 2px;">${formatRupiah(semua.length)} penerima, ${formatRupiah(pakai)} sudah dipakai, ${formatRupiah(sisa.length)} belum${sisa.length ? ` (Rp ${formatRupiah(total)})` : ''}</div>
-            <div style="font-size: 0.84rem; color: ${aktif ? 'var(--text-muted)' : '#b91c1c'};">${batas ? (aktif ? 'Berlaku sampai ' : 'Sudah kadaluarsa sejak ') + tglVoucher(batas) : 'Berlaku selamanya'}</div>
-          </div>
-          <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
-            <button type="button" class="btn btn-secondary btn-sm kv-lihat">Lihat Penerima</button>
-            <button type="button" class="btn btn-secondary btn-sm kv-edit">Edit</button>
-            <button type="button" class="btn btn-secondary btn-sm kv-hapus" style="color: #b91c1c;">Hapus</button>
-          </div>
-        </div>`;
-      el.querySelector('.kv-lihat').onclick = () => lihatPenerimaVoucher(v.namaVoucher);
-      el.querySelector('.kv-edit').onclick = () => { voucherSedangDiedit = v.id; gambarKelolaVoucher(); document.querySelector('#kelola-voucher-daftar .kv-nama')?.focus(); };
-      el.querySelector('.kv-hapus').onclick = () => hapusVoucherMassal(v.id);
-    }
+        <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-sm kv-edit">Edit</button>
+          <button type="button" class="btn btn-secondary btn-sm kv-hapus" style="color: #b91c1c;">Hapus</button>
+        </div>
+      </div>`;
+    el.querySelector('.kv-edit').onclick = () => bukaPenerimaVoucher(v.id);
+    el.querySelector('.kv-hapus').onclick = () => hapusVoucherMassal(v.id);
     wadah.appendChild(el);
   });
 }
 
-function lihatPenerimaVoucher(nama) {
-  tutupKelolaVoucher();
-  const cari = document.getElementById('customer-search'), sel = document.getElementById('voucher-filter-name-select');
-  if (cari) cari.value = '';
-  currentVoucherNameFilter = String(nama || '').trim() || 'All';
-  if (sel) { updateVoucherCategoryDropdown(); sel.value = currentVoucherNameFilter; }
-  setVoucherTableFilter('all');
+// Transaksi yang sudah memakai voucher ini, beserta rincian barunya kalau sumber uangnya diganti
+function hitungGantiSumber(id, sumber) {
+  const potong = sumber === 'kasir', h = { daftar: [], nilai: 0, kas: 0, hilang: 0 }, peta = new Map(transactions.map(t => [String(t?.id), t])), sudah = new Set();
+  const punya = new Map(); // transaksi lama tanpa rincian: dibaca dari catatan voucher
+  customVouchers.forEach(v => (v?.allocations || []).forEach(a => { if (sudahDipakai(a) && a.txId) { const k = String(a.txId); if (!punya.has(k)) punya.set(k, []); punya.get(k).push({ id: v.id, nominal: Number(a.nominal) || 0, potong: voucherPotongKasir(v) }); } }));
+  (customVouchers.find(v => v && v.id === id)?.allocations || []).filter(sudahDipakai).forEach(a => {
+    const k = String(a.txId || ''), tx = peta.get(k);
+    if (!tx || !(Number(tx.diskon_voucher) > 0)) { h.hilang++; return; }
+    if (sudah.has(k)) return;
+    sudah.add(k);
+    const rincian = (Array.isArray(tx.voucher_rincian) ? tx.voucher_rincian : punya.get(k)).map(x => x.id === id ? { ...x, potong } : x);
+    const baru = { ...tx, voucher_rincian: rincian };
+    h.nilai += rincian.filter(x => x.id === id).reduce((n, x) => n + x.nominal, 0);
+    h.kas += kasTunaiTransaksi(baru) - kasTunaiTransaksi(tx);
+    h.daftar.push({ tx, rincian });
+  });
+  return h;
+}
+function terapkanGantiSumber(h) {
+  if (!h.daftar.length) return;
+  const kirim = {};
+  h.daftar.forEach(({ tx, rincian }) => {
+    const lama = kasTunaiTransaksi(tx);
+    tx.voucher_rincian = rincian;
+    catatKoreksiKas(tx, lama, { voucher: true }); // selisihnya masuk ke shift yang sedang berjalan; shift yang sudah ditutup tidak berubah
+    kirim[getStorePath('transactions/' + tx.id)] = JSON.parse(JSON.stringify(tx));
+    const i = Array.isArray(analyticsTransactions) ? analyticsTransactions.findIndex(t => t.id === tx.id) : -1;
+    if (i >= 0) analyticsTransactions[i] = JSON.parse(JSON.stringify(tx));
+  });
+  if (!firebaseDb && Hemat.canQueue()) Hemat.queue(kirim).catch(() => {}); else kirimTransaksiMassal(kirim);
+  saveTransactionsLocally(); renderTransactionsTable(); updateAnalytics();
 }
 
-async function simpanEditVoucher(id, el) {
+async function simpanDataVoucher(id, el, hanyaPeriksa = false) {
   const rapi = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase(), bersih = s => String(s || '').replace(/[<>"`]/g, '').replace(/\s+/g, ' ').trim();
   const nama = bersih(el.querySelector('.kv-nama').value), kategori = bersih(el.querySelector('.kv-kategori').value) || 'Umum', batas = el.querySelector('.kv-batas').value;
   const v = customVouchers.find(x => x && x.id === id);
-  if (!v) { alert('Voucher ini sudah dihapus dari komputer lain.'); voucherSedangDiedit = null; gambarKelolaVoucher(); return; }
-  if (!nama) { alert('Nama voucher wajib diisi!'); return; }
-  if (rapi(nama) !== rapi(v.namaVoucher) && customVouchers.some(x => x && x !== v && rapi(x.namaVoucher) === rapi(nama))) { alert(`Sudah ada voucher bernama "${nama}". Pakai nama lain supaya tidak tertukar.`); return; }
-  if (batas && batas !== batasVoucher(v) && batas < getLocalISODate().slice(0, 10) && !(await showAppConfirm(`Tanggal ${tglVoucher(batas)} sudah lewat.\n\nVoucher yang belum dipakai langsung tidak bisa digunakan lagi. Lanjutkan?`, { title: 'Tanggal Sudah Lewat', confirmText: 'Ya, Simpan' }))) return;
+  if (!v) { alert('Voucher ini sudah dihapus dari komputer lain.'); gambarKelolaVoucher(); return false; }
+  if (!nama) { alert('Nama voucher wajib diisi!'); return false; }
+  if (rapi(nama) !== rapi(v.namaVoucher) && customVouchers.some(x => x && x !== v && rapi(x.namaVoucher) === rapi(nama))) { alert(`Sudah ada voucher bernama "${nama}". Pakai nama lain supaya tidak tertukar.`); return false; }
+  if (hanyaPeriksa) return true;
+  if (batas && batas !== batasVoucher(v) && batas < getLocalISODate().slice(0, 10) && !(await showAppConfirm(`Tanggal ${tglVoucher(batas)} sudah lewat.\n\nVoucher yang belum dipakai langsung tidak bisa digunakan lagi. Lanjutkan?`, { title: 'Tanggal Sudah Lewat', confirmText: 'Ya, Simpan' }))) return false;
+  const sumber = el.querySelector('.kv-sumber').value === 'kasir' ? 'kasir' : 'fisik', gantiSumber = voucherPotongKasir(v) !== (sumber === 'kasir');
+  if (gantiSumber) {
+    if ((v.allocations || []).some(sudahDipakai) && !isFullTxHistoryReady()) await ensureFullTxHistory(true); // voucher bisa dipakai di transaksi lama
+    const h = hitungGantiSumber(id, sumber), rp = x => 'Rp ' + formatRupiah(Math.abs(x));
+    if (h.daftar.length && !(await showAppConfirm(
+      (sumber === 'fisik'
+        ? `${formatRupiah(h.daftar.length)} transaksi sudah memakai voucher ini.\n\nPotongan ${rp(h.nilai)} dikembalikan ke pendapatan kasir.` + (h.kas > 0 ? `\n\nMasukkan uang fisik ${rp(h.kas)} ke laci sekarang, karena uang di laci akan dihitung bertambah sebesar itu.` : '')
+        : `${formatRupiah(h.daftar.length)} transaksi sudah memakai voucher ini.\n\n${rp(h.nilai)} akan dipotong dari pendapatan kasir.` + (h.kas < 0 ? `\n\nUang penggantinya ${rp(h.kas)} harus diambil dari laci sekarang, karena uang di laci akan dihitung berkurang sebesar itu.` : ''))
+      + (h.hilang ? `\n\n${formatRupiah(h.hilang)} voucher terpakai tidak ditemukan transaksinya, jadi tidak ikut dihitung.` : '') + '\n\nLanjutkan?',
+      { title: 'Ubah Uang Voucher', confirmText: 'Ya, Ubah', confirmClass: 'btn btn-primary', icon: '🎟️', isDanger: false }))) return false;
+  }
   const kini = customVouchers.find(x => x && x.id === id); // data bisa berganti dari cloud saat dialog terbuka
-  if (!kini) return;
+  if (!kini) return false;
+  if (gantiSumber) terapkanGantiSumber(hitungGantiSumber(id, sumber));
   if (currentVoucherNameFilter === String(kini.namaVoucher || '').trim()) { currentVoucherNameFilter = 'All'; const s = document.getElementById('voucher-filter-name-select'); if (s) s.value = 'All'; }
-  Object.assign(kini, { namaVoucher: nama, kategori, tipeKadaluarsa: batas ? 'tanggal' : 'tanpa_kadaluarsa', tanggalKadaluarsa: batas || null });
-  voucherSedangDiedit = null;
+  Object.assign(kini, { namaVoucher: nama, kategori, sumberUang: sumber, tipeKadaluarsa: batas ? 'tanggal' : 'tanpa_kadaluarsa', tanggalKadaluarsa: batas || null });
   saveCustomVouchersLocally();
   renderCustomersTable();
-  gambarKelolaVoucher();
+  return true;
 }
 
 // Yang dihapus hanya yang belum dipakai. Yang sudah dipakai disimpan sebagai catatan transaksi
@@ -23725,11 +23517,181 @@ async function kembalikanVoucherDihapus() {
   if (!t || !t.voucher) return;
   if (!(await showAppConfirm(`Kembalikan voucher "${t.voucher.namaVoucher}" ke ${formatRupiah(t.alokasi.length)} penerimanya?`, { title: 'Kembalikan Voucher', confirmText: 'Ya, Kembalikan', confirmClass: 'btn btn-primary', icon: '🎟️', isDanger: false }))) return;
   const ada = customVouchers.find(x => x && x.id === t.voucher.id);
-  if (ada) ada.allocations = [...(ada.allocations || []), ...t.alokasi]; else customVouchers.push({ ...t.voucher, allocations: t.alokasi });
+  const punya = new Set((ada?.allocations || []).filter(a => a && !sudahDipakai(a)).map(a => String(a.anggotaId))); // yang sudah diberi lagi tidak didobel
+  if (ada) ada.allocations = [...(ada.allocations || []), ...t.alokasi.filter(a => !punya.has(String(a.anggotaId)))]; else customVouchers.push({ ...t.voucher, allocations: t.alokasi });
   localStorage.removeItem(KUNCI_HAPUS_VOUCHER);
   saveCustomVouchersLocally();
   renderCustomersTable();
   gambarKelolaVoucher();
+}
+
+// ─── EDIT SATU VOUCHER: DATA DAN PENERIMANYA DALAM SATU DIALOG ───
+let voucherPenerimaId = null, halamanPenerima = 1, tandaPenerima = '';
+let ubahanPenerima = new Map(); // id anggota -> { pilih, nominal }, hanya yang disentuh pengguna
+const elPn = id => document.getElementById('pn-' + id);
+
+function bukaPenerimaVoucher(id) {
+  const v = customVouchers.find(x => x && x.id === id), m = document.getElementById('penerima-voucher-modal');
+  if (!v || !m) { gambarKelolaVoucher(); return; }
+  voucherPenerimaId = id; halamanPenerima = 1; tandaPenerima = ''; ubahanPenerima = new Map();
+  const isi = (kelas, nilai) => { m.querySelector(kelas).value = nilai; };
+  isi('.kv-nama', v.namaVoucher || ''); isi('.kv-kategori', v.kategori || 'Umum'); isi('.kv-batas', batasVoucher(v)); isi('.kv-sumber', voucherPotongKasir(v) ? 'kasir' : 'fisik');
+  m.querySelectorAll('.kv-nama, .kv-kategori, .kv-batas, .kv-sumber').forEach(x => { x.dataset.awal = x.value; });
+  const isiPilihan = (el, awal, kunci) => {
+    el.innerHTML = '';
+    el.add(new Option(awal, ''));
+    [...new Set(customers.map(c => String(c?.[kunci] || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'id')).forEach(x => el.add(new Option(x, x)));
+  };
+  isiPilihan(elPn('instansi'), 'Semua instansi', 'instansi');
+  isiPilihan(elPn('alamat'), 'Semua alamat', 'domisili');
+  elPn('tampil').value = 'semua'; elPn('cari').value = ''; elPn('nominal').value = '';
+  m.style.display = 'flex'; m.classList.add('active');
+  gambarPenerimaVoucher();
+}
+const dataVoucherBerubah = () => [...document.querySelectorAll('#penerima-voucher-modal [data-awal]')].some(x => x.value !== x.dataset.awal);
+async function tutupPenerimaVoucher() {
+  const id = voucherPenerimaId, p = petaPenerima();
+  if (p && (dataVoucherBerubah() || adaUbahanPenerima(hitungUbahanPenerima(p))) && !(await showAppConfirm('Perubahan belum disimpan. Tutup tanpa menyimpan?', { title: 'Belum Disimpan', confirmText: 'Ya, Tutup' }))) return;
+  if (voucherPenerimaId === id) paksaTutupPenerima();
+}
+function paksaTutupPenerima() {
+  const m = document.getElementById('penerima-voucher-modal');
+  voucherPenerimaId = null; ubahanPenerima = new Map();
+  if (m) { m.style.display = 'none'; m.classList.remove('active'); }
+  gambarKelolaVoucher();
+}
+
+// Dibaca ulang setiap kali, karena voucher bisa dipakai di komputer lain saat dialog ini terbuka
+function petaPenerima() {
+  const v = customVouchers.find(x => x && x.id === voucherPenerimaId);
+  if (!v) return null;
+  const ids = petaIdAnggota(), rapi = s => String(s || '').toLowerCase().trim(), nama = new Map(), per = new Map(), hitung = new Map();
+  customers.forEach(c => { if (c && c.id) nama.set(rapi(c.nama), nama.has(rapi(c.nama)) ? null : c); });
+  let lain = 0;
+  (Array.isArray(v.allocations) ? v.allocations : []).filter(Boolean).forEach(a => {
+    const c = ids.get(rapi(a.anggotaId)) || nama.get(rapi(a.anggotaNama));
+    hitung.set(Number(a.nominal) || 0, (hitung.get(Number(a.nominal) || 0) || 0) + 1);
+    if (!c) { lain++; return; }
+    let x = per.get(c.id); if (!x) per.set(c.id, x = { belum: [], pakai: [] });
+    (sudahDipakai(a) ? x.pakai : x.belum).push(a);
+  });
+  const umum = [...hitung].filter(x => x[0] > 0).sort((a, b) => b[1] - a[1])[0]; // nominal yang paling banyak dipakai jadi isian awal penerima baru
+  return { v, per, lain, umum: umum ? umum[0] : NOMINAL_VOUCHER_AWAL };
+}
+const jumlahNominal = d => d.reduce((a, x) => a + (Number(x.nominal) || 0), 0);
+function keadaanPenerima(p, id) {
+  const x = p.per.get(id) || { belum: [], pakai: [] }, u = ubahanPenerima.get(id), awal = x.belum.length > 0;
+  return { ...x, awal, kunci: !awal && x.pakai.length > 0, pilih: u && u.pilih !== undefined ? u.pilih : awal, nominal: u && u.nominal !== undefined ? u.nominal : awal ? jumlahNominal(x.belum) : p.umum };
+}
+function hitungUbahanPenerima(p) {
+  const h = { tambah: [], cabut: [], ubah: [] };
+  customers.forEach(c => {
+    if (!c || !ubahanPenerima.has(c.id)) return;
+    const k = keadaanPenerima(p, c.id);
+    if (k.kunci) return;
+    if (k.pilih && !k.awal) h.tambah.push({ c, k }); else if (!k.pilih && k.awal) h.cabut.push({ c, k }); else if (k.pilih && k.belum.length === 1 && k.nominal !== jumlahNominal(k.belum)) h.ubah.push({ c, k });
+  });
+  return h;
+}
+const adaUbahanPenerima = h => h.tambah.length + h.cabut.length + h.ubah.length > 0;
+const sentuhPenerima = (id, isi) => ubahanPenerima.set(id, { ...ubahanPenerima.get(id), ...isi });
+
+function daftarPenerimaTersaring(p) {
+  const isi = id => elPn(id).value.trim().toLowerCase(), cari = isi('cari'), instansi = isi('instansi'), alamat = isi('alamat'), tampil = elPn('tampil').value;
+  const ada = v => String(v || '').toLowerCase().includes(cari), sama = (v, t) => !t || String(v || '').trim().toLowerCase() === t;
+  const cocok = k => tampil === 'penerima' ? k.awal || k.kunci : tampil === 'belum' ? !k.awal && !k.kunci : tampil === 'dicentang' ? k.pilih && !k.kunci : true;
+  return { tanda: [cari, instansi, alamat, tampil].join('|'), daftar: urutNamaAZ(customers.filter(c => c && c.id && (!cari || ada(c.nama) || ada(c.kode_anggota) || ada(c.instansi) || ada(c.telepon) || ada(c.domisili)) && sama(c.instansi, instansi) && sama(c.domisili, alamat) && cocok(keadaanPenerima(p, c.id)))).map((c, i) => [p.per.has(c.id) ? 0 : 1, i, c]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]) };
+}
+
+function gambarPenerimaVoucher() {
+  const p = petaPenerima();
+  if (!p) { alert('Voucher ini sudah dihapus dari komputer lain.'); paksaTutupPenerima(); return; }
+  const { tanda, daftar } = daftarPenerimaTersaring(p), per = 10, jumlahHalaman = Math.max(1, Math.ceil(daftar.length / per)), tbody = elPn('isi'), tombol = elPn('halaman');
+  if (tanda !== tandaPenerima) { tandaPenerima = tanda; halamanPenerima = 1; }
+  halamanPenerima = Math.min(Math.max(1, halamanPenerima), jumlahHalaman);
+  elPn('pilih-semua').textContent = `Pilih Semua (${formatRupiah(daftar.filter(c => !keadaanPenerima(p, c.id).kunci).length)})`;
+  tbody.innerHTML = daftar.length ? '' : '<tr><td colspan="3" style="text-align: center; padding: 1.25rem; color: var(--text-muted);">Tidak ada anggota yang cocok.</td></tr>';
+  daftar.slice((halamanPenerima - 1) * per, halamanPenerima * per).forEach(c => {
+    const k = keadaanPenerima(p, c.id), tr = document.createElement('tr');
+    const status = () => { const s = keadaanPenerima(p, c.id); return s.kunci ? 'Sudah dipakai' : s.pilih && !s.awal ? 'Ditambahkan' : !s.pilih && s.awal ? 'Akan dicabut' : s.awal ? 'Penerima' : ''; };
+    const warna = { 'Ditambahkan': '#15803d', 'Akan dicabut': '#b91c1c' };
+    tr.style.borderBottom = '1px solid var(--border-color)';
+    tr.dataset.id = c.id;
+    tr.innerHTML = `
+      <td style="text-align: center; padding: 0.45rem;"><input type="checkbox" class="pn-cek" ${k.pilih || k.kunci ? 'checked' : ''} ${k.kunci ? 'disabled' : ''} aria-label="Pilih ${escapeHtml(c.nama || '')}" style="accent-color: #ea580c;"></td>
+      <td style="padding: 0.45rem;"><div style="font-weight: 700; color: var(--text-main); overflow-wrap: anywhere;">${escapeHtml(c.nama || '')}</div><div style="font-size: 0.74rem; color: var(--text-muted);">${escapeHtml([c.kode_anggota || c.id, c.instansi, c.domisili].filter(Boolean).join(', '))}</div><div class="pn-status" style="font-size: 0.78rem; font-weight: 700;"></div></td>
+      <td style="text-align: right; padding: 0.45rem;"><input type="text" inputmode="numeric" class="edit-tx-input pn-rp" value="${formatRupiah(k.kunci ? jumlahNominal(k.pakai) : k.nominal)}" ${k.kunci || k.belum.length > 1 ? 'disabled' : ''} aria-label="Nominal ${escapeHtml(c.nama || '')}" style="width: 100%; text-align: right; padding: 0.3rem 0.5rem; font-size: 0.82rem;"></td>`;
+    const st = tr.querySelector('.pn-status'), tulis = () => { st.textContent = status(); st.style.color = warna[st.textContent] || 'var(--text-muted)'; };
+    tulis();
+    tr.querySelector('.pn-cek').onchange = e => { sentuhPenerima(c.id, { pilih: e.target.checked }); tulis(); ringkasPenerima(p); };
+    tr.querySelector('.pn-rp').oninput = e => { formatQuickVoucherNominal(e.target); sentuhPenerima(c.id, { nominal: parseInt(e.target.value.replace(/\D/g, '')) || 0 }); ringkasPenerima(p); };
+    tbody.appendChild(tr);
+  });
+  tombol.innerHTML = '';
+  if (jumlahHalaman > 1) gambarTombolHalaman(tombol, jumlahHalaman, halamanPenerima, h => { halamanPenerima = h; gambarPenerimaVoucher(); });
+  ringkasPenerima(p);
+}
+const teksUbahan = h => [h.tambah.length && `${formatRupiah(h.tambah.length)} ditambah`, h.cabut.length && `${formatRupiah(h.cabut.length)} dicabut`, h.ubah.length && `${formatRupiah(h.ubah.length)} nominal diubah`].filter(Boolean).join(', ');
+function tambahPenerimaVoucher() {
+  elPn('tampil').value = 'belum';
+  gambarPenerimaVoucher();
+  elPn('cari').focus();
+}
+function ringkasPenerima(p = petaPenerima()) {
+  if (!p) return;
+  const h = hitungUbahanPenerima(p), semua = (p.v.allocations || []).filter(Boolean), pakai = semua.filter(sudahDipakai).length;
+  const data = dataVoucherBerubah();
+  elPn('jumlah').textContent = `${formatRupiah(semua.length)} penerima, ${formatRupiah(pakai)} sudah dipakai`;
+  elPn('ringkas').textContent = adaUbahanPenerima(h) || data ? 'Perubahan: ' + [data && 'data voucher', teksUbahan(h)].filter(Boolean).join(', ') : '';
+  elPn('catatan').textContent = p.lain ? `${formatRupiah(p.lain)} penerima sudah tidak ada di daftar anggota. Vouchernya dibiarkan.` : '';
+  elPn('simpan').disabled = !adaUbahanPenerima(h) && !data;
+}
+
+// Berlaku untuk semua anggota yang cocok dengan pencarian, termasuk di halaman lain. Yang sudah dipakai tidak disentuh
+function pilihSemuaPenerima(pilih) {
+  const p = petaPenerima();
+  if (p) daftarPenerimaTersaring(p).daftar.forEach(c => { if (!keadaanPenerima(p, c.id).kunci) sentuhPenerima(c.id, { pilih }); });
+  gambarPenerimaVoucher();
+}
+function terapkanNominalPenerima() {
+  const p = petaPenerima(), nominal = parseInt(elPn('nominal').value.replace(/\D/g, '')) || 0;
+  if (!nominal) { alert('Isi nominalnya dulu.'); return; }
+  if (p) daftarPenerimaTersaring(p).daftar.forEach(c => { const k = keadaanPenerima(p, c.id); if (!k.kunci && k.belum.length < 2) sentuhPenerima(c.id, { nominal }); });
+  gambarPenerimaVoucher();
+}
+
+async function simpanPenerimaVoucher() {
+  let p = petaPenerima();
+  if (!p) { gambarPenerimaVoucher(); return; }
+  let h = hitungUbahanPenerima(p);
+  const m = document.getElementById('penerima-voucher-modal'), data = dataVoucherBerubah(), adaPenerima = adaUbahanPenerima(h), id = voucherPenerimaId;
+  if (!data && !adaPenerima) return;
+  if (data && !(await simpanDataVoucher(id, m, true))) return;
+  const kosong = [...h.tambah, ...h.ubah].filter(x => !(x.k.nominal > 0));
+  if (kosong.length) { alert(`Nominal belum diisi untuk ${formatRupiah(kosong.length)} anggota:\n${kosong.slice(0, 5).map(x => '• ' + x.c.nama).join('\n')}${kosong.length > 5 ? '\n• ...' : ''}`); return; }
+  if (adaPenerima && !h.tambah.length && (p.v.allocations || []).filter(Boolean).length <= h.cabut.reduce((a, x) => a + x.k.belum.length, 0)) { alert('Semua penerima akan dicabut. Kalau vouchernya memang tidak dipakai lagi, tekan Hapus di Kelola Voucher.'); return; }
+  const rp = (d, f) => `Rp ${formatRupiah(d.reduce((a, x) => a + f(x), 0))}`, baris = [];
+  if (h.tambah.length) baris.push(`• ${formatRupiah(h.tambah.length)} anggota ditambahkan (${rp(h.tambah, x => x.k.nominal)})`);
+  if (h.cabut.length) baris.push(`• ${formatRupiah(h.cabut.length)} anggota dicabut (${rp(h.cabut, x => jumlahNominal(x.k.belum))})`);
+  if (h.ubah.length) baris.push(`• ${formatRupiah(h.ubah.length)} anggota nominalnya diubah`);
+  const akanAktif = (b => !b || b >= getLocalISODate().slice(0, 10))(m.querySelector('.kv-batas').value);
+  if (adaPenerima && !(await showAppConfirm(`Voucher "${p.v.namaVoucher}":\n\n${baris.join('\n')}` + (h.tambah.length && !akanAktif ? '\n\nVoucher ini sudah kadaluarsa, jadi belum bisa dipakai sebelum tanggalnya diubah.' : ''), { title: 'Simpan Voucher', confirmText: 'Ya, Simpan', confirmClass: 'btn btn-primary', icon: '🎟️', isDanger: false }))) return;
+  if (voucherPenerimaId !== id) return;
+  if (data && !(await simpanDataVoucher(id, m))) return;
+  p = petaPenerima();
+  if (!p) { gambarPenerimaVoucher(); return; }
+  h = hitungUbahanPenerima(p); // dihitung ulang: bisa ada voucher yang baru saja dipakai di kasir lain
+  const cabut = new Set(h.cabut.flatMap(x => x.k.belum));
+  h.ubah.forEach(x => { x.k.belum[0].nominal = x.k.nominal; });
+  if (cabut.size) {
+    const { allocations, ...tanpaPenerima } = p.v;
+    try { localStorage.setItem(KUNCI_HAPUS_VOUCHER, JSON.stringify({ waktu: new Date().toISOString(), voucher: tanpaPenerima, alokasi: [...cabut] })); } catch (e) {}
+  }
+  if (adaPenerima) p.v.allocations = [...(p.v.allocations || []).filter(a => a && !cabut.has(a)), ...h.tambah.map(x => ({ anggotaId: x.c.id, anggotaNama: x.c.nama, nominal: x.k.nominal, status: 'belum_diambil', tanggalAmbil: null, txId: null }))];
+  saveCustomVouchersLocally();
+  renderCustomersTable();
+  paksaTutupPenerima();
+  if (typeof showPosToast === 'function') showPosToast(`✅ Voucher disimpan${adaPenerima ? ': ' + teksUbahan(h) : ''}`, 'promo');
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -33566,6 +33528,7 @@ function calculateProfitLossData() {
   let totalOmset = 0;
   let totalHpp = 0;
   let totalLabaKotor = 0;
+  let totalVoucher = 0;
   let validTxCount = 0;
 
   filteredTxs.forEach(tx => {
@@ -33575,6 +33538,7 @@ function calculateProfitLossData() {
     validTxCount++;
     const txTotal = Number(tx.total) || 0;
     totalOmset += txTotal;
+    totalVoucher += voucherDipotong(tx);
 
     let txSubtotal = 0;
     let txBuyTotal = 0;
@@ -33636,7 +33600,7 @@ function calculateProfitLossData() {
   }
 
   // 3. Laba Bersih Riil = Laba Kotor - Beban Biaya Operasional
-  const labaBersihRiil = labaKotor - totalExpenses;
+  const labaBersihRiil = labaKotor - totalVoucher - totalExpenses;
   const marginPercent = totalOmset > 0 ? ((labaBersihRiil / totalOmset) * 100).toFixed(1) : 0;
 
   return {
@@ -33644,6 +33608,7 @@ function calculateProfitLossData() {
     totalOmset,
     totalHpp,
     labaKotor,
+    totalVoucher,
     totalExpenses,
     totalCashIn,
     expenseCatMap,
@@ -33707,6 +33672,8 @@ function openProfitLossModal() {
   if (totalHppEl) totalHppEl.textContent = `- Rp ${formatRupiah(data.totalHpp)}`;
   if (cogsValEl) cogsValEl.textContent = `Rp ${formatRupiah(data.totalHpp)}`;
   if (grossValEl) grossValEl.textContent = `Rp ${formatRupiah(data.labaKotor)}`;
+  const voucherRow = document.getElementById('pl-voucher-row');
+  if (voucherRow) { voucherRow.style.display = data.totalVoucher ? 'flex' : 'none'; document.getElementById('pl-voucher-val').textContent = `- Rp ${formatRupiah(data.totalVoucher)}`; }
 
   // Update Bagian 3: Biaya Operasional
   const totalExpEl = document.getElementById('pl-total-expenses');
@@ -33836,6 +33803,7 @@ function printProfitLossStatement() {
       <div class="flex" style="padding-top: 4px;"><span>Modal Kulak Barang Terjual:</span><span>- Rp ${formatRupiah(d.totalHpp)}</span></div>
       <div class="divider"></div>
       <div class="flex" style="font-weight: bold;"><span>= LABA KOTOR PENJUALAN:</span><span style="color: #0284c7;">Rp ${formatRupiah(d.labaKotor)}</span></div>
+      ${d.totalVoucher ? `<div class="flex"><span>Voucher dipotong dari pendapatan kasir:</span><span>- Rp ${formatRupiah(d.totalVoucher)}</span></div>` : ''}
 
       <div class="sec-title">3. BIAYA OPERASIONAL TOKO</div>
       <table>
@@ -33897,7 +33865,7 @@ function shareProfitLossToWhatsApp() {
 📦 *Modal Pokok HPP:* - Rp ${formatRupiah(d.totalHpp)}
 --------------------------------------------
 💵 *Laba Kotor:* Rp ${formatRupiah(d.labaKotor)}
-🔻 *Total Biaya Operasional:* - Rp ${formatRupiah(d.totalExpenses)}
+${d.totalVoucher ? `🎟️ *Voucher Dipotong dari Kasir:* - Rp ${formatRupiah(d.totalVoucher)}\n` : ''}🔻 *Total Biaya Operasional:* - Rp ${formatRupiah(d.totalExpenses)}
 ${expText}
 ============================================
 🏆 *LABA BERSIH RIIL:* *${d.labaBersihRiil < 0 ? '-' : ''}Rp ${formatRupiah(Math.abs(d.labaBersihRiil))}*

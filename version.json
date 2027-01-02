@@ -1,6 +1,6 @@
 {
-  "version": "1.3.1",
-  "releaseName": "v1.3.1",
+  "version": "1.3.2",
+  "releaseName": "v1.3.2",
   "releasedAt": "2027-01-02",
-  "description": "Nota penerimaan yang dihapus tidak muncul lagi. Baru: tombol Kelola Voucher untuk mengedit dan menghapus voucher sekaligus."
+  "description": "Kelola Voucher: edit data dan semua penerimanya dalam satu tempat, bisa pilih semua anggota. Voucher bisa diganti uang fisik atau dipotong dari pendapatan kasir. Laporan voucher diklaim di halaman Analisis lebih rapi."
 }
